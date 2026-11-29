@@ -284,14 +284,16 @@ internal class GroupMissingException : Exception()
 internal class BinChangedException : Exception()
 
 /**
- * The changes KeeBerry makes to a document: a new entry, new values for an existing one, deleting
- * one, restoring one from the recycle bin, or emptying the bin. Like KeePass, an edit keeps the entry's previous
+ * The changes KeeBerry makes to a document: a new entry, new values for an existing one or a new
+ * group for it, deleting one, restoring one from the recycle bin, or emptying the bin; and adding,
+ * renaming, moving, deleting or restoring a group. Like KeePass, an edit keeps the entry's previous
  * version in its history.
  */
 internal class EntryEdits(private val random: SecureRandom, private val now: () -> Long) {
     /**
      * Stores [fields] in the entry [uuid], or in a new entry when [uuid] is null. A new entry goes in
-     * [group], or in the root group when that is null. Returns the entry's UUID.
+     * [group], or in the root group when that is null; an existing one moves to [group] if it's given
+     * and the entry is elsewhere. Returns the entry's UUID.
      */
     fun apply(document: KdbxDocument, uuid: ByteArray?, fields: List<EntryField>, group: ByteArray? = null): ByteArray {
         val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
@@ -305,9 +307,16 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             addEntry(target, entry)
             return created
         }
-        val entry = findPath(root, uuid)?.last() ?: throw EntryMissingException()
+        val path = findPath(root, uuid) ?: throw EntryMissingException()
+        val entry = path.last()
         keepHistory(document, entry)
         setFields(entry, fields)
+        val parent = path[path.size - 2]
+        if (group != null && uuidOf(parent)?.contentEquals(group) != true) {
+            val top = root.child("Group") ?: throw KdbxException(KdbxFailure.CORRUPT)
+            val target = findGroup(top, group)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
+            move(document, entry, parent, target, time)
+        }
         val times = entry.child("Times") ?: entry.add("Times").also { addTimes(it, time) }
         for (name in listOf("LastModificationTime", "LastAccessTime")) {
             (times.child(name) ?: times.add(name)).text = time
@@ -400,6 +409,124 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         contents.forEach(XmlNode::clear)
     }
 
+    /** Adds an empty group called [name], with the UUID [uuid], at the end of the group [parent]. */
+    fun addGroup(document: KdbxDocument, parent: ByteArray, uuid: ByteArray, name: String) {
+        val top = topGroup(document)
+        val target = findGroup(top, parent)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
+        target.children.add(newGroup(uuid, name, kdbxTime(now())))
+    }
+
+    /** Renames the group [uuid], which can be the root group. */
+    fun renameGroup(document: KdbxDocument, uuid: ByteArray, name: String) {
+        val top = topGroup(document)
+        val group = findGroup(top, uuid)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
+        val node = group.child("Name") ?: XmlNode("Name").also { node ->
+            val at = group.children.indexOfFirst { it.name == "UUID" }
+            group.children.add(at + 1, node)
+        }
+        node.text = name
+        val time = kdbxTime(now())
+        val times = group.child("Times") ?: group.add("Times").also { addTimes(it, time) }
+        for (field in listOf("LastModificationTime", "LastAccessTime")) {
+            (times.child(field) ?: times.add(field)).text = time
+        }
+    }
+
+    /**
+     * Moves the group [uuid], with everything in it, to the end of the group [target]. The root group
+     * stays put, and no group can move into itself or a group inside it.
+     */
+    fun moveGroup(document: KdbxDocument, uuid: ByteArray, target: ByteArray) {
+        val top = topGroup(document)
+        val path = findGroupPath(top, uuid)?.takeUnless { inBin(document, top, it.last()) } ?: throw GroupMissingException()
+        require(path.size > 1) { "The root group can't move" }
+        val group = path.last()
+        val destination = findGroup(top, target)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
+        require(findGroup(group, target) == null) { "A group can't move into itself" }
+        moveNode(document, group, path[path.size - 2], destination, kdbxTime(now()))
+    }
+
+    /**
+     * Deletes the group [uuid] with everything in it, as KeePass does: it moves to the recycle bin,
+     * which is created if the database has none yet. With the recycle bin turned off, or for a group
+     * already in it, the group and all it holds are removed and listed under the deleted objects. The
+     * root group and the recycle bin itself can't be deleted this way.
+     */
+    fun deleteGroup(document: KdbxDocument, uuid: ByteArray) {
+        val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
+        val top = topGroup(document)
+        val path = findGroupPath(top, uuid) ?: throw GroupMissingException()
+        require(path.size > 1) { "The root group can't be deleted" }
+        val group = path.last()
+        val parent = path[path.size - 2]
+        val meta = document.root.child("Meta")
+        val time = kdbxTime(now())
+        val named = meta?.let(::named)?.let { findGroup(top, it) }
+        require(group !== named) { "The recycle bin can't be deleted into itself" }
+        val useBin = meta != null && meta.child("RecycleBinEnabled")?.text?.trim()?.equals("false", ignoreCase = true) != true
+        if (useBin) {
+            val bin = recycleBin(meta, top, time)
+            if (path.none { it === bin }) {
+                moveNode(document, group, parent, bin, time)
+                return
+            }
+        }
+        parent.children.remove(group)
+        purge(root, listOf(group), time)
+    }
+
+    /**
+     * Moves the group [uuid] out of the recycle bin, with everything in it, back to the group it was
+     * deleted from, or to the root group when that group is gone or is in the bin too.
+     */
+    fun restoreGroup(document: KdbxDocument, uuid: ByteArray) {
+        val top = topGroup(document)
+        val bin = document.root.child("Meta")?.let(::named)?.let { findGroup(top, it) }
+        if (bin == null || bin === top) throw GroupMissingException()
+        val path = findGroupPath(bin, uuid)?.takeIf { it.size > 1 } ?: throw GroupMissingException()
+        val group = path.last()
+        val previous = group.child("PreviousParentGroup")?.text?.let(::decodeUuid)?.let { findGroup(top, it) }
+        val outside = previous?.takeIf { candidate -> uuidOf(candidate)?.let { findGroup(bin, it) } == null }
+        moveNode(document, group, path[path.size - 2], outside ?: top, kdbxTime(now()))
+    }
+
+    /** Removes [nodes] for good, listing every entry and group in them under the deleted objects. */
+    private fun purge(root: XmlNode, nodes: List<XmlNode>, time: String) {
+        val all = mutableListOf<XmlNode>()
+        fun collect(node: XmlNode) {
+            all.add(node)
+            if (node.name == "Group") node.children.filter { it.name == "Entry" || it.name == "Group" }.forEach(::collect)
+        }
+        nodes.forEach(::collect)
+        val deleted = root.child("DeletedObjects") ?: root.add("DeletedObjects")
+        for (node in all) {
+            val uuid = uuidOf(node)?.takeIf { it.size == 16 } ?: continue
+            deleted.add("DeletedObject").apply {
+                add("UUID", Base64.getEncoder().encodeToString(uuid))
+                add("DeletionTime", time)
+            }
+        }
+        nodes.forEach(XmlNode::clear)
+    }
+
+    private fun topGroup(document: KdbxDocument): XmlNode =
+        document.root.child("Root")?.child("Group") ?: throw KdbxException(KdbxFailure.CORRUPT)
+
+    /** Whether [node] is the recycle bin or inside it. */
+    private fun inBin(document: KdbxDocument, top: XmlNode, node: XmlNode): Boolean {
+        val bin = document.root.child("Meta")?.let(::named)?.let { findGroup(top, it) } ?: return false
+        if (bin === top) return false
+        val uuid = uuidOf(node) ?: return false
+        return findGroup(bin, uuid) != null
+    }
+
+    /** The groups from [node] down to the group [uuid], itself last. */
+    private fun findGroupPath(node: XmlNode, uuid: ByteArray): List<XmlNode>? {
+        if (uuidOf(node)?.contentEquals(uuid) == true) return listOf(node)
+        for (child in node.childrenNamed("Group")) findGroupPath(child, uuid)?.let { return listOf(node) + it }
+        return null
+    }
+
     /**
      * Moves [entry] from [parent] to [target] and notes when. KDBX 4.1 also records where it came
      * from, which is how a restore from the recycle bin finds its group.
@@ -407,16 +534,50 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
     private fun move(document: KdbxDocument, entry: XmlNode, parent: XmlNode, target: XmlNode, time: String) {
         parent.children.remove(entry)
         addEntry(target, entry)
-        val times = entry.child("Times") ?: entry.add("Times").also { addTimes(it, time) }
-        (times.child("LocationChanged") ?: times.add("LocationChanged")).text = time
-        val from = uuidOf(parent) ?: return
-        if (document.header.major != 4 || document.header.minor < 1) return
-        val previous = entry.child("PreviousParentGroup") ?: XmlNode("PreviousParentGroup").also { node ->
+        noteMove(document, entry, parent, time) { node ->
             // Where KeePass writes it: just before the entry's times.
             val at = entry.children.indexOfFirst { it.name == "Times" }
             if (at < 0) entry.children.add(node) else entry.children.add(at, node)
         }
+    }
+
+    /** Moves the group [group] from [parent] to the end of [target], noted as [move] notes an entry's move. */
+    private fun moveNode(document: KdbxDocument, group: XmlNode, parent: XmlNode, target: XmlNode, time: String) {
+        parent.children.remove(group)
+        target.children.add(group)
+        noteMove(document, group, parent, time) { node ->
+            // Where KeePass writes it: after the group's own settings, before its tags, data and contents.
+            val after = group.children.indexOfFirst { it.name == "LastTopVisibleEntry" }
+            val before = group.children.indexOfFirst { it.name in setOf("Tags", "CustomData", "Entry", "Group") }
+            when {
+                after >= 0 -> group.children.add(after + 1, node)
+                before >= 0 -> group.children.add(before, node)
+                else -> group.children.add(node)
+            }
+        }
+    }
+
+    private fun noteMove(document: KdbxDocument, node: XmlNode, parent: XmlNode, time: String, place: (XmlNode) -> Unit) {
+        val times = node.child("Times") ?: node.add("Times").also { addTimes(it, time) }
+        (times.child("LocationChanged") ?: times.add("LocationChanged")).text = time
+        val from = uuidOf(parent) ?: return
+        if (document.header.major != 4 || document.header.minor < 1) return
+        val previous = node.child("PreviousParentGroup") ?: XmlNode("PreviousParentGroup").also(place)
         previous.text = Base64.getEncoder().encodeToString(from)
+    }
+
+    /** A new group as KeePass makes one. */
+    private fun newGroup(uuid: ByteArray, name: String, time: String): XmlNode = XmlNode("Group").apply {
+        add("UUID", Base64.getEncoder().encodeToString(uuid))
+        add("Name", name)
+        add("Notes")
+        add("IconID", "48")
+        addTimes(add("Times"), time)
+        add("IsExpanded", "True")
+        add("DefaultAutoTypeSequence")
+        add("EnableAutoType", "null")
+        add("EnableSearching", "null")
+        add("LastTopVisibleEntry", Base64.getEncoder().encodeToString(ByteArray(16)))
     }
 
     /** The recycle bin's UUID as [meta] names it, if the database has one. */
@@ -610,6 +771,10 @@ internal class KdbxSaver(
     /** Moves entry [uuid] out of the recycle bin, back to the group it was deleted from. */
     fun restore(current: ByteArray, key: KdbxKey, uuid: ByteArray): ByteArray =
         rewrite(current, key) { EntryEdits(random, now).restore(it, uuid) }
+
+    /** Applies [edit], any of [EntryEdits]' changes, to [current] and encrypts it again. */
+    fun edit(current: ByteArray, key: KdbxKey, edit: EntryEdits.(KdbxDocument) -> Unit): ByteArray =
+        rewrite(current, key) { EntryEdits(random, now).edit(it) }
 
     /** Deletes everything in the recycle bin for good, if it still holds just the [expected] entries. */
     fun emptyBin(current: ByteArray, key: KdbxKey, expected: List<String>): ByteArray =

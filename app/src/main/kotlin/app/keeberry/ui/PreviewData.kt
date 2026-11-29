@@ -36,18 +36,20 @@ internal fun previewDatabase(entries: Boolean = true) = Database(
     // A key makes the database editable, as an unlocked KDBX 4 database is.
     key = KdbxKey(ByteArray(32)),
     groups = listOf(
-        DatabaseGroup(ByteArray(16) { 0x10 }, "Personal", 0),
-        DatabaseGroup(ByteArray(16) { 0x11 }, "Personal / Banking", 1),
-        DatabaseGroup(ByteArray(16) { 0x12 }, "Personal / Email", 1),
-        DatabaseGroup(ByteArray(16) { 0x13 }, "Personal / Shopping", 1),
-        DatabaseGroup(ByteArray(16) { 0x14 }, "Personal / Social", 1),
-    ),
+        DatabaseGroup(groupUuid("Personal"), "Personal", 0, entries = if (entries) 5 else 0),
+    ) + listOf("Banking", "Email", "Shopping", "Social").map { name ->
+        DatabaseGroup(groupUuid("Personal / $name"), "Personal / $name", 1, parent = groupUuid("Personal"), entries = if (entries) 1 else 0)
+    },
     // Each binned entry names the group a restore puts it back in.
     binned = if (!entries) emptyList() else listOf(
         entry(6, "Personal / Shopping", "Old store", "alex@example.com", "https://old-shop.example.com"),
         entry(7, "Personal", "Old router", "admin", ""),
     ),
 )
+
+/** The made-up groups' UUIDs, one for each path. */
+private fun groupUuid(path: String): ByteArray =
+    ByteArray(16) { (0x10 + listOf("Personal", "Personal / Banking", "Personal / Email", "Personal / Shopping", "Personal / Social").indexOf(path)).toByte() }
 
 private fun field(name: String, value: String, protected: Boolean = false) =
     DatabaseField(name, value.toByteArray(), protected)
@@ -63,4 +65,5 @@ private fun entry(id: Int, group: String, title: String, user: String, url: Stri
             field("Notes", ""),
         ) + extra,
         uuid = ByteArray(16) { id.toByte() },
+        groupUuid = groupUuid(group),
     )

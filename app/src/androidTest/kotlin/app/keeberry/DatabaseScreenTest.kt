@@ -133,6 +133,105 @@ class DatabaseScreenTest {
         compose.onNodeWithTag(TestTags.GENERATED_VALUE).fetchSemanticsNode().config[SemanticsProperties.Text].joinToString("")
 
     @Test
+    fun browsesIntoAGroupAndBack() = withDatabase("recycle-bin.kdbx") {
+        unlock(waitFor = "Live entry")
+        // The root group lists its own entries and its groups; entries in a group stay in it.
+        compose.onNodeWithText("Work entry").assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.groupRow("Work")).performClick()
+        waitForText("Work entry")
+        compose.onNodeWithText("Live entry").assertDoesNotExist()
+        Espresso.pressBack()
+        waitForText("Live entry")
+        compose.onNodeWithText("Work entry").assertDoesNotExist()
+    }
+
+    @Test
+    fun aNewEntryGoesInTheGroupShown() = withDatabase("recycle-bin.kdbx") {
+        unlock(waitFor = "Live entry")
+        compose.onNodeWithTag(TestTags.groupRow("Work")).performClick()
+        compose.onNodeWithTag(TestTags.NEW_ENTRY).performClick()
+        compose.onNodeWithTag(TestTags.ENTRY_TITLE).performTextInput("In work")
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        savedFile().use { database ->
+            assertEquals("Passwords / Work", database.entries.single { it.title == "In work" }.group)
+        }
+    }
+
+    @Test
+    fun movesAnEntryToAnotherGroup() = withDatabase("recycle-bin.kdbx") {
+        unlock(waitFor = "Live entry")
+        compose.onNodeWithText("Live entry").performClick()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        compose.onNodeWithTag(TestTags.ENTRY_GROUP).performClick()
+        compose.onNodeWithText("Passwords / Work").performClick()
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        savedFile().use { database ->
+            assertEquals("Passwords / Work", database.entries.single { it.title == "Live entry" }.group)
+        }
+    }
+
+    @Test
+    fun createsRenamesDeletesAndRestoresAGroup() = withDatabase("recycle-bin.kdbx") {
+        unlock(waitFor = "Live entry")
+        compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
+        compose.onNodeWithTag(TestTags.NEW_GROUP).performClick()
+        compose.onNodeWithTag(TestTags.SAVE_GROUP).performClick()
+        compose.onNodeWithText(context.getString(R.string.group_name_required)).assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.GROUP_NAME).performTextInput("Banking")
+        compose.onNodeWithTag(TestTags.SAVE_GROUP).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.groupRow("Banking"))).fetchSemanticsNodes().isNotEmpty() }
+        savedFile().use { database -> assertTrue(database.groups.any { it.path == "Passwords / Banking" }) }
+
+        compose.onNodeWithTag(TestTags.groupRow("Banking")).performClick()
+        compose.onNodeWithText(context.getString(R.string.group_empty)).assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
+        compose.onNodeWithTag(TestTags.RENAME_GROUP).performClick()
+        compose.onNodeWithTag(TestTags.GROUP_NAME).performTextClearance()
+        compose.onNodeWithTag(TestTags.GROUP_NAME).performTextInput("Bank")
+        compose.onNodeWithTag(TestTags.SAVE_GROUP).performClick()
+        waitForText("Bank")
+        savedFile().use { database -> assertTrue(database.groups.any { it.path == "Passwords / Bank" }) }
+
+        compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
+        compose.onNodeWithTag(TestTags.DELETE_GROUP).performClick()
+        compose.onNodeWithTag(TestTags.CONFIRM_DELETE_GROUP).performClick()
+        // Back at the root group, which no longer lists it.
+        waitForText("Live entry")
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.groupRow("Bank"))).fetchSemanticsNodes().isEmpty() }
+        savedFile().use { database ->
+            assertTrue(database.groups.none { it.name == "Bank" })
+            assertTrue(database.binnedGroups.any { it.name == "Bank" })
+        }
+
+        compose.onNodeWithTag(TestTags.RECYCLE_BIN).performClick()
+        compose.onNodeWithTag(TestTags.groupRow("Bank")).performClick()
+        compose.onNodeWithTag(TestTags.RESTORE_GROUP).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.groupRow("Bank"))).fetchSemanticsNodes().isEmpty() }
+        savedFile().use { database -> assertTrue(database.groups.any { it.path == "Passwords / Bank" }) }
+    }
+
+    @Test
+    fun movesAGroupIntoAnother() = withDatabase("recycle-bin.kdbx") {
+        unlock(waitFor = "Live entry")
+        compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
+        compose.onNodeWithTag(TestTags.NEW_GROUP).performClick()
+        compose.onNodeWithTag(TestTags.GROUP_NAME).performTextInput("Archive")
+        compose.onNodeWithTag(TestTags.SAVE_GROUP).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.groupRow("Archive"))).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TestTags.groupRow("Work")).performClick()
+        compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
+        compose.onNodeWithTag(TestTags.MOVE_GROUP).performClick()
+        compose.onNodeWithText("Archive").performClick()
+        compose.onNodeWithTag(TestTags.CONFIRM_MOVE_GROUP).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.CONFIRM_MOVE_GROUP)).fetchSemanticsNodes().isEmpty() }
+        savedFile().use { database ->
+            assertEquals("Passwords / Archive / Work", database.entries.single { it.title == "Work entry" }.group)
+        }
+    }
+
+    @Test
     fun addsAnEntryToTheChosenGroup() = withDatabase("recycle-bin.kdbx") {
         unlock(waitFor = "Live entry")
         compose.onNodeWithTag(TestTags.NEW_ENTRY).performClick()

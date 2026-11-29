@@ -113,6 +113,34 @@
         <item quantity="other">All %1$d entries in the recycle bin will be deleted for good. This can’t be undone.</item>
     </plurals>
     <string name="recycle_bin_emptying">Emptying…</string>
+    <string name="recycle_bin_empty_groups_message">The groups in the recycle bin will be deleted for good. This can’t be undone.</string>
+    <string name="group_empty">This group is empty.</string>
+    <plurals name="group_entries">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
+    <string name="group_new">New group</string>
+    <string name="group_rename">Rename group</string>
+    <string name="group_move">Move group</string>
+    <string name="group_delete">Delete group</string>
+    <string name="group_name">Group name</string>
+    <string name="group_create">Create</string>
+    <string name="group_name_required">Enter a name for the group.</string>
+    <string name="group_saving">Saving…</string>
+    <string name="group_move_title">Move “%1$s” to</string>
+    <string name="group_delete_title">Delete group?</string>
+    <plurals name="group_delete_to_bin">
+        <item quantity="one">“%1$s” and the %2$d entry in it move to the recycle bin, where you can restore them.</item>
+        <item quantity="other">“%1$s” and the %2$d entries in it move to the recycle bin, where you can restore them.</item>
+    </plurals>
+    <plurals name="group_delete_for_good">
+        <item quantity="one">“%1$s” and the %2$d entry in it will be deleted for good. This can’t be undone.</item>
+        <item quantity="other">“%1$s” and the %2$d entries in it will be deleted for good. This can’t be undone.</item>
+    </plurals>
+    <plurals name="group_binned_message">
+        <item quantity="one">A deleted group with %1$d entry. Restoring it puts it back in %2$s. Deleting it for good can’t be undone.</item>
+        <item quantity="other">A deleted group with %1$d entries. Restoring it puts it back in %2$s. Deleting it for good can’t be undone.</item>
+    </plurals>
     <string name="recycle_bin_changed_error">The recycle bin was changed elsewhere. Lock the database and unlock it again to see what’s in it now.</string>
     <string name="entry_save_damaged_error">Saving failed and the original file couldn’t be put back. Restore the database from a backup or your storage’s version history.</string>
     <string name="close_dialog">Close</string>

@@ -41,11 +41,14 @@ running Android 9 or later.
 - YubiKey HMAC-SHA1 challenge-response over NFC or USB, with the slot found on its own and remembered for each database
 - Key files in XML (`.keyx` and `.key`), 64-character hex, or any other file
 - Searches entries by title, group, username, URL and notes
-- Adds, edits and deletes entries, including custom fields with hidden values and groups
+- Adds, edits and deletes entries, including custom fields with hidden values, and moves them
+  between groups
+- Browses the database group by group, and creates, renames, moves and deletes groups. A deleted
+  group goes to the recycle bin with everything in it, and can be restored from there
 - Generates passwords, with the length and kinds of character you choose, or passphrases from the
   EFF's large wordlist, and shows how strong each one is. It can fill an entry's password or a new
   master password
-- Moves deleted entries to the recycle bin, where you can restore them to their group or delete them for good
+- Moves deleted entries and groups to the recycle bin, where you can restore them or delete them for good
 - Remembers up to 10 recently opened databases for quick access; you choose how many in Settings
 - Adaptive layout for phones, foldables and tablets, with light and dark themes that follow the system or your choice in Settings
 

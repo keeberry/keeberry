@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import app.keeberry.ui.BrowserState
 import app.keeberry.ui.DeviceUnlockState
+import app.keeberry.ui.GroupActions
 import app.keeberry.ui.KeeBerryTheme
 import app.keeberry.ui.DatabaseScreen
 import app.keeberry.ui.MasterKeyActions
@@ -116,6 +117,7 @@ class DatabaseActivity : ThemedActivity() {
                     browser = model.database?.let {
                         BrowserState(
                             it, model.canEdit, model.query, model.savedEntry, model.changing, model.changeError, model.showingBin,
+                            model.browsing, model.groupDialog,
                         )
                     },
                     editor = model.editor,
@@ -162,6 +164,15 @@ class DatabaseActivity : ThemedActivity() {
                     ),
                     // Shown in place, so leaving the app from them still locks the database.
                     settings = settings.state.takeIf { settings.showing },
+                    groupActions = GroupActions(
+                        onBrowse = model::browse,
+                        onOpen = model::openGroupDialog,
+                        onSaveName = model::saveGroupName,
+                        onMove = model::moveGroup,
+                        onDelete = model::deleteGroup,
+                        onRestore = model::restoreGroup,
+                        onDeleteBinned = model::deleteBinnedGroup,
+                    ),
                     settingsActions = SettingsActions(
                         onOpen = { settings.showing = true },
                         onClose = { settings.showing = false },

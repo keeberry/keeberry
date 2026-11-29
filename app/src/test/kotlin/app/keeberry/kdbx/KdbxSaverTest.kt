@@ -471,6 +471,109 @@ class KdbxSaverTest {
     }
 
     /** Where the salt "S" sits in encoded KDF parameters. */
+    @Test
+    fun readsTheGroupTreeWithItsEntriesAndTheGroupsInTheBin() {
+        open("recycle-bin.kdbx").use { database ->
+            val (passwords, work) = database.groups
+            assertNull(passwords.parent)
+            assertArrayEquals(passwords.uuid, work.parent)
+            assertEquals("Work", work.name)
+            assertEquals(listOf(work.key), database.subgroups(passwords).map { it.key })
+            assertEquals(listOf("Live entry"), database.entriesIn(passwords).map { database.entries[it].title })
+            assertEquals(listOf("Work entry"), database.entriesIn(work).map { database.entries[it].title })
+            assertEquals(2, passwords.entries)
+            assertEquals(setOf(passwords.key, work.key), database.withDescendants(passwords))
+            // KeePassXC's bin in this file already holds a deleted group.
+            assertTrue(database.binnedGroups.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun addsRenamesAndMovesGroups() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val (passwords, work) = database.groups
+            val banking = ByteArray(16) { 7 }
+            val added = saver.edit(original, database.key!!) { addGroup(it, passwords.uuid, banking, "Banking") }
+            val renamed = saver.edit(added, database.key) { renameGroup(it, banking, "Bank") }
+            val moved = saver.edit(renamed, database.key) { moveGroup(it, work.uuid, banking) }
+            saver.open(moved, database.key).use { reopened ->
+                assertEquals(listOf("Passwords", "Passwords / Bank", "Passwords / Bank / Work"), reopened.groups.map { it.path })
+                assertEquals("Passwords / Bank / Work", reopened.entries.single { it.title == "Work entry" }.group)
+                assertEquals(1, reopened.group(banking.hexString())!!.entries)
+            }
+            assertThrows(IllegalArgumentException::class.java) { saver.edit(moved, database.key) { moveGroup(it, banking, work.uuid) } }
+            assertThrows(IllegalArgumentException::class.java) { saver.edit(moved, database.key) { moveGroup(it, passwords.uuid, banking) } }
+            assertThrows(GroupMissingException::class.java) { saver.edit(moved, database.key) { renameGroup(it, ByteArray(16) { 9 }, "x") } }
+            // KeePass's own fields for a new group, and the move noted where Work came from.
+            val document = document(moved, database.key)
+            val node = groups(document.root).single { it.child("Name")?.text == "Bank" }
+            assertEquals("48", node.child("IconID")!!.text)
+            val workNode = groups(document.root).single { it.child("Name")?.text == "Work" }
+            assertArrayEquals(passwords.uuid, decodeBase64(workNode.child("PreviousParentGroup")!!.text!!))
+            document.clear()
+        }
+    }
+
+    @Test
+    fun movesAnExistingEntryToAnotherGroup() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val work = database.groups[1]
+            val live = database.entries.single { it.title == "Live entry" }
+            val saved = saver.save(original, database.key!!, live.uuid, fields("Live entry", "moved", "pw"), work.uuid)
+            saver.open(saved.bytes, database.key).use { reopened ->
+                val entry = reopened.entries.single { it.uuid.contentEquals(live.uuid) }
+                assertEquals("Passwords / Work", entry.group)
+                assertArrayEquals(work.uuid, entry.groupUuid)
+                assertEquals("moved", entry.field("UserName").text())
+            }
+        }
+    }
+
+    @Test
+    fun deletingAGroupMovesItToTheBinAndRestoringPutsItBack() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val (passwords, work) = database.groups
+            val deleted = saver.edit(original, database.key!!) { deleteGroup(it, work.uuid) }
+            saver.open(deleted, database.key).use { reopened ->
+                assertEquals(listOf("Passwords"), reopened.groups.map { it.path })
+                val binned = reopened.binnedGroups.single { it.uuid.contentEquals(work.uuid) }
+                assertEquals(1, binned.entries)
+                assertEquals("Passwords", binned.restoreTo)
+                assertTrue(reopened.binned.any { it.title == "Work entry" })
+            }
+            val restored = saver.edit(deleted, database.key) { restoreGroup(it, work.uuid) }
+            saver.open(restored, database.key).use { reopened ->
+                assertEquals(listOf("Passwords", "Passwords / Work"), reopened.groups.map { it.path })
+                assertEquals("Passwords / Work", reopened.entries.single { it.title == "Work entry" }.group)
+                assertTrue(reopened.binnedGroups.none { it.uuid.contentEquals(work.uuid) })
+            }
+            assertThrows(IllegalArgumentException::class.java) { saver.edit(original, database.key) { deleteGroup(it, passwords.uuid) } }
+        }
+    }
+
+    @Test
+    fun deletingAGroupInTheBinDeletesItAndItsEntriesForGood() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val work = database.groups[1]
+            val entry = database.entries.single { it.title == "Work entry" }
+            val binned = saver.edit(original, database.key!!) { deleteGroup(it, work.uuid) }
+            val gone = saver.edit(binned, database.key) { deleteGroup(it, work.uuid) }
+            saver.open(gone, database.key).use { reopened ->
+                assertTrue(reopened.binnedGroups.none { it.uuid.contentEquals(work.uuid) })
+                assertTrue(reopened.binned.none { it.uuid.contentEquals(entry.uuid) })
+            }
+            val document = document(gone, database.key)
+            val records = document.root.child("Root")!!.child("DeletedObjects")!!.childrenNamed("DeletedObject")
+                .map { decodeBase64(it.child("UUID")!!.text!!) }
+            assertTrue(records.any { it.contentEquals(work.uuid) } && records.any { it.contentEquals(entry.uuid) })
+            document.clear()
+        }
+    }
+
     private fun saltRange(parameters: ByteArray): IntRange {
         val marker = byteArrayOf(0x42, 1, 0, 0, 0, 'S'.code.toByte())
         val start = (0..parameters.size - marker.size).single { at ->

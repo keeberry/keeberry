@@ -8,7 +8,7 @@ import java.io.Closeable
  * [groups] lists every group outside the recycle bin in document order, the root group first, and
  * [recycleBin] says whether deleting moves entries there instead of removing them.
  * [binned] holds the entries in the recycle bin, its subgroups included. Each one's [DatabaseEntry.group]
- * names the group restoring it puts it back in.
+ * names the group restoring it puts it back in. [binnedGroups] are the groups deleted into the bin.
  */
 internal class Database(
     val name: String,
@@ -17,13 +17,34 @@ internal class Database(
     val groups: List<DatabaseGroup> = emptyList(),
     val recycleBin: Boolean = true,
     val binned: List<DatabaseEntry> = emptyList(),
+    val binnedGroups: List<BinnedGroup> = emptyList(),
 ) : Closeable {
     val editable: Boolean get() = key != null
 
-    /** Whether the database has a recycle bin to show: one deleting fills, or one with entries in it. */
-    val showsRecycleBin: Boolean get() = recycleBin || binned.isNotEmpty()
+    /** Whether the database has a recycle bin to show: one deleting fills, or one with something in it. */
+    val showsRecycleBin: Boolean get() = recycleBin || binned.isNotEmpty() || binnedGroups.isNotEmpty()
 
-    internal fun withKey(key: KdbxKey) = Database(name, entries, key, groups, recycleBin, binned)
+    /** The root group, which holds every other group and can't be renamed away or deleted. */
+    val root: DatabaseGroup? get() = groups.firstOrNull()
+
+    fun group(key: String?): DatabaseGroup? = key?.let { groups.firstOrNull { group -> group.key == it } }
+
+    /** The groups directly in [parent], in document order. */
+    fun subgroups(parent: DatabaseGroup): List<DatabaseGroup> = groups.filter { it.parent?.contentEquals(parent.uuid) == true }
+
+    /** The positions in [entries] of the entries directly in [group]. */
+    fun entriesIn(group: DatabaseGroup): List<Int> =
+        entries.indices.filter { entries[it].groupUuid?.contentEquals(group.uuid) == true }
+
+    /** [group] and every group inside it, at any depth. */
+    fun withDescendants(group: DatabaseGroup): Set<String> {
+        val found = mutableSetOf(group.key)
+        // Document order puts every group after the group it's in.
+        groups.forEach { candidate -> if (candidate.parent?.hexString() in found) found.add(candidate.key) }
+        return found
+    }
+
+    internal fun withKey(key: KdbxKey) = Database(name, entries, key, groups, recycleBin, binned, binnedGroups)
 
     override fun close() {
         entries.forEach(DatabaseEntry::clear)
@@ -32,8 +53,16 @@ internal class Database(
     }
 }
 
-/** [uuid] is null only for an entry stored without a valid one, which can't be edited. */
-internal class DatabaseEntry(val group: String, val fields: List<DatabaseField>, val uuid: ByteArray? = null) {
+/**
+ * [uuid] is null only for an entry stored without a valid one, which can't be edited. [group] is the
+ * path of the group it's in, and [groupUuid] that group's UUID, if it has a valid one.
+ */
+internal class DatabaseEntry(
+    val group: String,
+    val fields: List<DatabaseField>,
+    val uuid: ByteArray? = null,
+    val groupUuid: ByteArray? = null,
+) {
     val title: String get() = fields.firstOrNull { it.name == "Title" }?.text().orEmpty()
 
     /** A stable name for the entry across saves, which reorder the list. */
@@ -42,8 +71,26 @@ internal class DatabaseEntry(val group: String, val fields: List<DatabaseField>,
     fun clear() = fields.forEach(DatabaseField::clear)
 }
 
-/** A group an entry can be put in. [path] names it with its parents; [depth] is 0 for the root group. */
-internal class DatabaseGroup(val uuid: ByteArray, val path: String, val depth: Int) {
+/**
+ * A group an entry can be put in. [path] names it with its parents; [depth] is 0 for the root group,
+ * whose [parent] is null. [entries] counts the entries in it, at any depth.
+ */
+internal class DatabaseGroup(
+    val uuid: ByteArray,
+    val path: String,
+    val depth: Int,
+    val name: String = path.substringAfterLast(" / "),
+    val parent: ByteArray? = null,
+    val entries: Int = 0,
+) {
+    val key: String get() = uuid.hexString()
+}
+
+/**
+ * A group deleted into the recycle bin, with [entries] in it at any depth. Restoring it puts it back
+ * in the group [restoreTo] names, or in the root group when that is empty.
+ */
+internal class BinnedGroup(val uuid: ByteArray, val name: String, val entries: Int, val restoreTo: String) {
     val key: String get() = uuid.hexString()
 }
 

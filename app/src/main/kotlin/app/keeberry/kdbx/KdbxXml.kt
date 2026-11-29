@@ -68,7 +68,8 @@ private class DatabaseXml(
 ) : StrictXmlHandler() {
     private enum class Tag(val hasText: Boolean = false) {
         FILE, META, ROOT, GROUP, ENTRY, FIELD, KEY(true), VALUE(true),
-        GROUP_NAME(true), GROUP_UUID(true), ENTRY_UUID(true), PREVIOUS_GROUP(true), DATABASE_NAME(true), HEADER_HASH(true),
+        GROUP_NAME(true), GROUP_UUID(true), GROUP_PREVIOUS(true), ENTRY_UUID(true), PREVIOUS_GROUP(true), DATABASE_NAME(true),
+        HEADER_HASH(true),
         RECYCLE_BIN_UUID(true), RECYCLE_BIN_ENABLED(true), OTHER,
     }
 
@@ -110,6 +111,10 @@ private class DatabaseXml(
     private class Group {
         var name = ""
         var uuid: ByteArray? = null
+        /** The group it was moved from, which a restore from the recycle bin puts it back in. */
+        var previous: ByteArray? = null
+        /** Entries in it, at any depth, outside the recycle bin unless it's in there itself. */
+        var entries = 0
     }
 
     private val path = ArrayDeque<Element>()
@@ -196,7 +201,7 @@ private class DatabaseXml(
                 checkKdbx(entries.size < 25_000, KdbxFailure.LIMIT)
                 val group = groups.map { it.name }.filter(String::isNotBlank).joinToString(" / ")
                 retain(group.length.toLong() * 2)
-                entries.add(DatabaseEntry(group, fields, entryUuid))
+                entries.add(DatabaseEntry(group, fields, entryUuid, groups.lastOrNull()?.uuid))
                 entryGroups.add(groups.toList())
                 previousGroups.add(previousGroup)
                 fields = mutableListOf()
@@ -242,6 +247,7 @@ private class DatabaseXml(
             "Entry" -> Tag.ENTRY
             "Name" -> if (parent == Tag.GROUP) Tag.GROUP_NAME else Tag.OTHER
             "UUID" -> if (parent == Tag.GROUP) Tag.GROUP_UUID else Tag.OTHER
+            "PreviousParentGroup" -> if (parent == Tag.GROUP) Tag.GROUP_PREVIOUS else Tag.OTHER
             else -> Tag.OTHER
         }
         Tag.ENTRY -> when (name) {
@@ -271,6 +277,7 @@ private class DatabaseXml(
                 groups.last().name = text
             }
             Tag.GROUP_UUID -> groups.last().uuid = uuidOf(text)
+            Tag.GROUP_PREVIOUS -> groups.last().previous = uuidOf(text)
             Tag.ENTRY_UUID -> entryUuid = uuidOf(text)
             Tag.PREVIOUS_GROUP -> previousGroup = uuidOf(text)
             // An all-zero UUID means the database has no recycle bin.
@@ -319,6 +326,7 @@ private class DatabaseXml(
     /**
      * Keeps the entries in the recycle bin apart from the others. Each names the group a restore puts
      * it in, as [EntryEdits.restore] chooses it: the group it was deleted from, or else the root group.
+     * Groups deleted into the bin name theirs the same way, as [EntryEdits.restoreGroup] chooses it.
      */
     fun database(): Database {
         checkKdbx(hasRoot)
@@ -329,21 +337,34 @@ private class DatabaseXml(
         val live = mutableListOf<DatabaseEntry>()
         val inBin = mutableListOf<DatabaseEntry>()
         entries.forEachIndexed { index, entry ->
-            if (!binned(entryGroups[index])) {
+            val chain = entryGroups[index]
+            // Deleted entries count toward the groups in the bin only, not toward the root group.
+            chain.filter { !binned(chain) || binned(chain.subList(0, chain.indexOf(it) + 1)) }.forEach { it.entries++ }
+            if (!binned(chain)) {
                 live.add(entry)
                 return@forEachIndexed
             }
             val previous = previousGroups[index]
             val target = previous?.let { uuid -> outside.firstOrNull { uuid.contentEquals(it.last().uuid) } }
                 ?: allGroups.first()
-            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid))
+            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid))
         }
         val groups = outside.mapNotNull { chain ->
             // A group without a valid UUID can't be named in a save.
-            val uuid = chain.last().uuid ?: return@mapNotNull null
-            DatabaseGroup(uuid, pathOf(chain), chain.size - 1)
+            val group = chain.last()
+            val uuid = group.uuid ?: return@mapNotNull null
+            DatabaseGroup(uuid, pathOf(chain), chain.size - 1, group.name, chain.getOrNull(chain.size - 2)?.uuid, group.entries)
         }
-        return Database(name, live, groups = groups, recycleBin = recycleBinEnabled, binned = inBin)
+        // The bin's own subgroups, each the top of something deleted.
+        val deletedGroups = if (bin == null) emptyList() else allGroups.mapNotNull { chain ->
+            val group = chain.last()
+            val uuid = group.uuid ?: return@mapNotNull null
+            if (chain.size < 2 || !bin.contentEquals(chain[chain.size - 2].uuid)) return@mapNotNull null
+            val previous = group.previous
+            val target = previous?.let { id -> outside.firstOrNull { id.contentEquals(it.last().uuid) } } ?: allGroups.first()
+            BinnedGroup(uuid, group.name, group.entries, pathOf(target))
+        }
+        return Database(name, live, groups = groups, recycleBin = recycleBinEnabled, binned = inBin, binnedGroups = deletedGroups)
     }
 
     fun clear() {

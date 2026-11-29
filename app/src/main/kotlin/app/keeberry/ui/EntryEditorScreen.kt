@@ -126,7 +126,7 @@ internal fun EntryEditorScreen(form: EntryEditor, onSave: () -> Unit, onDiscard:
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
-                if (form.isNew && form.groups.size > 1) GroupField(form, enabled)
+                if (form.groups.size > 1) GroupField(form, enabled)
                 PlainField(form.title, R.string.field_title, enabled, Modifier.testTag(TestTags.ENTRY_TITLE))
                 PlainField(form.userName, R.string.field_username, enabled, Modifier.testTag(TestTags.ENTRY_USERNAME),
                     keyboardType = KeyboardType.Email)

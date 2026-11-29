@@ -12,11 +12,16 @@ import app.keeberry.kdbx.EntryField
 import app.keeberry.kdbx.utf8
 
 /**
- * The form for a new entry, or for changing [original]. A new entry goes in one of [groups], the root
- * group unless another is chosen. Its state is Compose state, read and written on the main thread,
- * and it lives in [DatabaseViewModel] so a configuration change keeps it.
+ * The form for a new entry, or for changing [original]. A new entry goes in one of [groups],
+ * [startGroup] or else the root group unless another is chosen; an existing one stays in its group
+ * unless another is chosen. Its state is Compose state, read and written on the main thread, and it
+ * lives in [DatabaseViewModel] so a configuration change keeps it.
  */
-internal class EntryEditor(private val original: DatabaseEntry?, val groups: List<DatabaseGroup> = emptyList()) {
+internal class EntryEditor(
+    private val original: DatabaseEntry?,
+    val groups: List<DatabaseGroup> = emptyList(),
+    startGroup: DatabaseGroup? = null,
+) {
     /** A field of the entry's own, beyond the standard ones. */
     class CustomField(name: String = "", value: String = "", protected: Boolean = false) {
         val name = TextFieldState(name)
@@ -35,9 +40,15 @@ internal class EntryEditor(private val original: DatabaseEntry?, val groups: Lis
     val uuid: ByteArray? = original?.uuid
     val isNew: Boolean get() = original == null
 
-    /** Where a new entry goes; null puts it in the root group. */
-    var group by mutableStateOf(if (original == null) groups.firstOrNull() else null)
+    /** Where the entry goes; null puts a new one in the root group and leaves an existing one where it is. */
+    var group by mutableStateOf(
+        if (original == null) startGroup ?: groups.firstOrNull()
+        else groups.firstOrNull { it.uuid.contentEquals(original.groupUuid) },
+    )
     private val initialGroup = group
+
+    /** Whether another group was chosen for an existing entry. */
+    val groupChanged: Boolean get() = group !== initialGroup
 
     val title = TextFieldState(text("Title"))
     val userName = TextFieldState(text("UserName"))

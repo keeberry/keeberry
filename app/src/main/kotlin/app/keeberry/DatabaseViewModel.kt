@@ -26,6 +26,7 @@ import app.keeberry.kdbx.KdbxStage
 import app.keeberry.kdbx.NativeAesKdf
 import app.keeberry.kdbx.NativeArgon2
 import app.keeberry.kdbx.BinChangedException
+import app.keeberry.kdbx.BinnedGroup
 import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseGroup
 import app.keeberry.kdbx.EntryField
@@ -41,6 +42,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.lang.ref.WeakReference
 import java.security.GeneralSecurityException
+import java.security.SecureRandom
 import javax.crypto.Cipher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -83,6 +85,29 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     var savedEntry by mutableStateOf<String?>(null)
     /** Whether the recycle bin is shown in place of the entries. */
     var showingBin by mutableStateOf(false)
+    /** The group the list shows, by key, or null for the root group. */
+    var browsing by mutableStateOf<String?>(null)
+    /** The open group dialog, if any, which closes once its change is saved. */
+    var groupDialog by mutableStateOf<GroupDialog?>(null)
+
+    /** A dialog that changes a group. */
+    sealed interface GroupDialog {
+        /** Names a new group in [parent], or renames [group]. */
+        class Name(val parent: DatabaseGroup, val group: DatabaseGroup? = null) : GroupDialog {
+            val name = TextFieldState(group?.name.orEmpty())
+            var error by mutableStateOf<Int?>(null)
+        }
+
+        /** Chooses where [group] moves to. */
+        class Move(val group: DatabaseGroup) : GroupDialog {
+            var target by mutableStateOf<DatabaseGroup?>(null)
+        }
+
+        class Delete(val group: DatabaseGroup) : GroupDialog
+
+        /** Restores [group] from the recycle bin or deletes it for good. */
+        class Binned(val group: BinnedGroup) : GroupDialog
+    }
     /** Whether an entry is being deleted or restored, and why the last attempt failed. */
     var changing by mutableStateOf(false)
         private set
@@ -444,7 +469,78 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         if (!canEdit || editor != null) return
         val entry = position?.let { database.entries.getOrNull(it) ?: return }
         if (entry != null && entry.uuid == null) return
-        editor = EntryEditor(entry, database.groups)
+        // A new entry goes in the group the list shows.
+        editor = EntryEditor(entry, database.groups, database.group(browsing))
+    }
+
+    /** Shows the group [key] in the list, or the root group for null. */
+    fun browse(key: String?) {
+        browsing = key?.takeIf { database?.group(it) != null && it != database?.root?.key }
+    }
+
+    fun openGroupDialog(dialog: GroupDialog?) {
+        if (dialog != null && (!canEdit || changing || saveJob != null)) return
+        if (dialog == null && changing) return
+        changeError = null
+        groupDialog = dialog
+    }
+
+    /** Saves the name the name dialog holds, as a new group or a group's new name. */
+    fun saveGroupName() {
+        val dialog = groupDialog as? GroupDialog.Name ?: return
+        val name = dialog.name.text.toString().trim()
+        if (name.isEmpty()) {
+            dialog.error = R.string.group_name_required
+            return
+        }
+        dialog.error = null
+        val renamed = dialog.group
+        if (renamed == null) {
+            val uuid = ByteArray(16).also(SecureRandom()::nextBytes)
+            val parent = dialog.parent.uuid
+            changeFile(R.string.entry_save_group_error, { current, key -> edit(current, key) { addGroup(it, parent, uuid, name) } }) {
+                it.groups.any { group -> group.uuid.contentEquals(uuid) && group.parent?.contentEquals(parent) == true && group.name == name }
+            }
+        } else {
+            changeFile(R.string.entry_save_group_error, { current, key -> edit(current, key) { renameGroup(it, renamed.uuid, name) } }) {
+                it.group(renamed.key)?.name == name
+            }
+        }
+    }
+
+    fun moveGroup() {
+        val dialog = groupDialog as? GroupDialog.Move ?: return
+        val target = dialog.target ?: return
+        val group = dialog.group
+        changeFile(R.string.entry_save_group_error, { current, key -> edit(current, key) { moveGroup(it, group.uuid, target.uuid) } }) {
+            it.group(group.key)?.parent?.contentEquals(target.uuid) == true
+        }
+    }
+
+    /** Deletes the group the delete dialog names, into the recycle bin when the database uses one. */
+    fun deleteGroup() {
+        val dialog = groupDialog as? GroupDialog.Delete ?: return
+        val group = dialog.group
+        changeFile(R.string.entry_save_group_error, { current, key -> edit(current, key) { deleteGroup(it, group.uuid) } }) {
+            it.group(group.key) == null
+        }
+    }
+
+    fun restoreGroup() {
+        val dialog = groupDialog as? GroupDialog.Binned ?: return
+        val group = dialog.group
+        changeFile(R.string.entry_save_group_error, { current, key -> edit(current, key) { restoreGroup(it, group.uuid) } }) {
+            it.group(group.key) != null && it.binnedGroups.none { binned -> binned.key == group.key }
+        }
+    }
+
+    /** Deletes the group in the recycle bin that the dialog names for good, with everything in it. */
+    fun deleteBinnedGroup() {
+        val dialog = groupDialog as? GroupDialog.Binned ?: return
+        val group = dialog.group
+        changeFile(R.string.entry_save_group_error, { current, key -> edit(current, key) { deleteGroup(it, group.uuid) } }) {
+            it.binnedGroups.none { binned -> binned.key == group.key } && it.group(group.key) == null
+        }
     }
 
     fun discardEditing() {
@@ -467,7 +563,8 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         if (form.error != null) return
         val key = database.key?.copy() ?: return
         val fields = form.fields()
-        val group = if (form.isNew) form.group else null
+        // An existing entry moves only if its group was changed.
+        val group = if (form.isNew || form.groupChanged) form.group else null
         form.saving = true
         // The save always runs to the end, so a lock or a closed screen can't leave the file half written.
         saveJob = viewModelScope.launch {
@@ -756,7 +853,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
      */
     fun emptyBin() {
         val database = database ?: return
-        if (database.binned.isEmpty()) return
+        if (database.binned.isEmpty() && database.binnedGroups.isEmpty()) return
         val expected = database.binned.map { it.uuid?.hexString().orEmpty() }
         changeFile(R.string.recycle_bin_changed_error, { current, key -> emptyBin(current, key, expected) }) { reopened ->
             reopened.binned.isEmpty() && reopened.entries.size == database.entries.size
@@ -825,6 +922,9 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         }
         previous.close()
         database = changed
+        groupDialog = null
+        // A group that's gone, deleted here or elsewhere, leaves the list at the root group.
+        browsing = browsing?.takeIf { changed.group(it) != null }
     }
 
     /** Writes [bytes] over the file and reads it back. If that fails, puts [original] back. */
@@ -935,6 +1035,8 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         editor = null
         savedEntry = null
         showingBin = false
+        browsing = null
+        groupDialog = null
         changeError = null
         database?.close()
         database = null

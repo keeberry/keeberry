@@ -163,6 +163,9 @@ internal class BrowserState(
     val changeError: Int?,
     /** Whether the recycle bin is shown in place of the entries. */
     val showingBin: Boolean = false,
+    /** The group the list shows, by key, or null for the root group. */
+    val browsing: String? = null,
+    val groupDialog: DatabaseViewModel.GroupDialog? = null,
 )
 
 /**
@@ -207,13 +210,14 @@ internal fun DatabaseScreen(
     /** The app's settings, while they cover the open database. */
     settings: SettingsState? = null,
     settingsActions: SettingsActions = SettingsActions(),
+    groupActions: GroupActions = GroupActions(),
 ) {
     // The list and the open entry keep their place while the entry form or the recycle bin covers them.
     val browserState = rememberSaveableStateHolder()
     if (browser != null) {
         val actions = BrowserActions(
             onBack, onLock, onSavedEntryShown, onNewEntry, onEditEntry, onDeleteEntry, onRestoreEntry, onEmptyBin, onDismissChange,
-            onShowBin, keyActions.onStart, settingsActions.onOpen,
+            onShowBin, keyActions.onStart, settingsActions.onOpen, groupActions,
         )
         // The bin starts at its list each time it opens.
         LaunchedEffect(browser.showingBin) { if (!browser.showingBin) browserState.removeState("bin") }
@@ -315,7 +319,11 @@ private class BrowserActions(
     val onShowBin: (Boolean) -> Unit,
     val onChangeKey: () -> Unit,
     val onOpenSettings: () -> Unit,
+    val groups: GroupActions,
 )
+
+/** An item of the more-options menu. */
+private class MenuItem(val label: Int, val tag: String, val onClick: () -> Unit)
 
 /** What the settings screen can ask for while a database is open. */
 internal class SettingsActions(
@@ -367,7 +375,7 @@ private fun ChangeMasterKeyScreen(change: MasterKeyChange, actions: MasterKeyAct
 }
 
 @Composable
-private fun MoreOptionsButton(onChangeKey: (() -> Unit)?, onOpenSettings: () -> Unit) {
+private fun MoreOptionsButton(onChangeKey: (() -> Unit)?, onOpenSettings: () -> Unit, items: List<MenuItem> = emptyList()) {
     var open by remember { mutableStateOf(false) }
     Box {
         val label = stringResource(R.string.more_options)
@@ -381,6 +389,16 @@ private fun MoreOptionsButton(onChangeKey: (() -> Unit)?, onOpenSettings: () -> 
             onDismissRequest = { open = false },
             properties = PopupProperties(focusable = true, securePolicy = SecureFlagPolicy.SecureOn),
         ) {
+            items.forEach { item ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(item.label)) },
+                    onClick = {
+                        open = false
+                        item.onClick()
+                    },
+                    modifier = Modifier.testTag(item.tag),
+                )
+            }
             if (onChangeKey != null) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.master_key_change)) },
@@ -463,21 +481,69 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
     val name = database.name.ifBlank { fileName ?: stringResource(R.string.open_database) }
     val adds = state.canEdit && !bin
     // Entries without a valid UUID can't be changed one by one, but emptying the bin removes them too.
-    val empties = state.canEdit && bin && entries.isNotEmpty()
+    val binEmpty = entries.isEmpty() && database.binnedGroups.isEmpty()
+    val empties = state.canEdit && bin && !binEmpty
     var confirmingEmpty by rememberSaveable { mutableStateOf(false) }
     // Once the bin is empty, the dialog has done its job.
-    LaunchedEffect(entries.isEmpty()) { if (entries.isEmpty()) confirmingEmpty = false }
+    LaunchedEffect(binEmpty) { if (binEmpty) confirmingEmpty = false }
+    // The group the list shows, inside the root group or the root group itself. In the bin, or for a
+    // database whose root group has no valid UUID, every entry shows at once.
+    val root = database.root
+    val current = if (bin) null else database.group(state.browsing) ?: root
+    val parent = current?.parent?.let { uuid -> database.groups.firstOrNull { it.uuid.contentEquals(uuid) } }
+    val inSubgroup = current != null && current !== root && parent != null
+    val goUp = { actions.groups.onBrowse(parent?.key?.takeIf { parent !== root }) }
+    // Registered before the panes' own, so going back from an open entry still closes it first.
+    BackHandler(enabled = inSubgroup) { goUp() }
+    val groupRows = when {
+        bin -> database.binnedGroups.map { group ->
+            GroupRow(group.key, group.name, group.entries) { actions.groups.onOpen(DatabaseViewModel.GroupDialog.Binned(group)) }
+        }
+        current != null -> database.subgroups(current).map { group ->
+            GroupRow(group.key, group.name, group.entries) { actions.groups.onBrowse(group.key) }
+        }
+        else -> emptyList()
+    }
+    val shownEntries = if (current != null) database.entriesIn(current) else entries.indices.toList()
+    val menu = if (!state.canEdit || current == null) emptyList() else buildList {
+        add(MenuItem(R.string.group_new, TestTags.NEW_GROUP) { actions.groups.onOpen(DatabaseViewModel.GroupDialog.Name(current)) })
+        add(MenuItem(R.string.group_rename, TestTags.RENAME_GROUP) {
+            actions.groups.onOpen(DatabaseViewModel.GroupDialog.Name(current, current))
+        })
+        if (inSubgroup) {
+            add(MenuItem(R.string.group_move, TestTags.MOVE_GROUP) { actions.groups.onOpen(DatabaseViewModel.GroupDialog.Move(current)) })
+            add(MenuItem(R.string.group_delete, TestTags.DELETE_GROUP) { actions.groups.onOpen(DatabaseViewModel.GroupDialog.Delete(current)) })
+        }
+    }
     NavigableListDetailPaneScaffold(
         navigator = navigator,
         listPane = {
             AnimatedPane {
                 Scaffold(
                     topBar = {
-                        val title = if (bin) stringResource(R.string.recycle_bin) else name
-                        // In the bin, the database it belongs to; elsewhere, whether it can be changed.
-                        val subtitle = if (bin) name else if (!state.canEdit) stringResource(R.string.database_read_only) else null
+                        val title = when {
+                            bin -> stringResource(R.string.recycle_bin)
+                            inSubgroup -> current.name
+                            else -> name
+                        }
+                        // In the bin, the database it belongs to; in a group, the group it's in; and
+                        // whether the database can be changed.
+                        val subtitle = when {
+                            bin -> name
+                            !state.canEdit -> stringResource(R.string.database_read_only)
+                            inSubgroup -> parent.path.ifBlank { name }
+                            else -> null
+                        }
                         val heading = @Composable { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                        val back = @Composable { BackButton(if (bin) { { actions.onShowBin(false) } } else actions.onBack) }
+                        val back = @Composable {
+                            BackButton(
+                                when {
+                                    bin -> { { actions.onShowBin(false) } }
+                                    inSubgroup -> goUp
+                                    else -> actions.onBack
+                                },
+                            )
+                        }
                         val buttons: @Composable RowScope.() -> Unit = {
                             if (!bin && database.showsRecycleBin) RecycleBinButton { actions.onShowBin(true) }
                             if (empties) {
@@ -488,7 +554,7 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                                 ) { Text(stringResource(R.string.recycle_bin_empty_action)) }
                             }
                             LockButton(onLock)
-                            if (!bin) MoreOptionsButton(actions.onChangeKey.takeIf { state.canEdit }, actions.onOpenSettings)
+                            if (!bin) MoreOptionsButton(actions.onChangeKey.takeIf { state.canEdit }, actions.onOpenSettings, menu)
                         }
                         if (subtitle == null) {
                             TopAppBar(title = heading, navigationIcon = back, actions = buttons)
@@ -515,6 +581,10 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                 ) { padding ->
                     EntryList(
                         entries,
+                        groups = groupRows,
+                        shown = shownEntries,
+                        // In the bin, each entry names the group a restore puts it in.
+                        showGroup = bin || current == null,
                         empty = if (bin) R.string.recycle_bin_empty else R.string.database_empty,
                         query = state.query,
                         // Beside the details, the list shows which entry they belong to.
@@ -595,10 +665,12 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
             }
         },
     )
+    state.groupDialog?.let { GroupDialogs(it, database, state.changing, state.changeError, actions.groups) }
     if (confirmingEmpty && empties) {
         ChangeDialog(
             title = R.string.recycle_bin_empty_title,
-            message = pluralStringResource(R.plurals.recycle_bin_empty_message, entries.size, entries.size),
+            message = if (entries.isEmpty()) stringResource(R.string.recycle_bin_empty_groups_message)
+            else pluralStringResource(R.plurals.recycle_bin_empty_message, entries.size, entries.size),
             confirm = R.string.recycle_bin_empty_action,
             progress = R.string.recycle_bin_emptying,
             confirmTag = TestTags.CONFIRM_EMPTY_BIN,
@@ -615,6 +687,9 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
 
 /** Which entry the list marks as open, when the details are beside it. */
 private class Selection(val position: Int?)
+
+/** A group the list shows above its entries, which [onClick] opens. */
+private class GroupRow(val key: String, val name: String, val entries: Int, val onClick: () -> Unit)
 
 /**
  * A scaffold's padding without its bottom. Lists take that as content padding instead, so they
@@ -786,6 +861,11 @@ internal fun TaskProgress(progress: DatabaseViewModel.Progress, onCancel: () -> 
 @Composable
 private fun EntryList(
     entries: List<DatabaseEntry>,
+    /** Groups listed before the entries, and the positions of the entries listed. */
+    groups: List<GroupRow>,
+    shown: List<Int>,
+    /** Whether each entry names its group. */
+    showGroup: Boolean,
     empty: Int,
     query: TextFieldState,
     selection: Selection?,
@@ -794,7 +874,7 @@ private fun EntryList(
     bottomPadding: Dp,
     modifier: Modifier,
 ) {
-    if (entries.isEmpty()) {
+    if (entries.isEmpty() && groups.isEmpty()) {
         Placeholder(empty, modifier)
         return
     }
@@ -820,7 +900,8 @@ private fun EntryList(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .onSizeChanged { barWidth = with(density) { it.width.toDp() } },
         )
-        EntryItems(entries, entries.indices.toList(), selection, open, bottomPadding = bottomPadding)
+        if (groups.isEmpty() && shown.isEmpty()) Placeholder(R.string.group_empty)
+        else EntryItems(entries, shown, selection, open, bottomPadding = bottomPadding, groups = groups, showGroup = showGroup)
     }
     val field = @Composable { SearchField(query, search, Modifier.testTag(TestTags.SEARCH_INPUT)) }
     // Both open in a window of their own, which needs the screen's screenshot protection.
@@ -904,17 +985,30 @@ private fun EntryItems(
     onOpen: (Int) -> Unit,
     modifier: Modifier = Modifier,
     bottomPadding: Dp = 16.dp,
+    groups: List<GroupRow> = emptyList(),
+    showGroup: Boolean = true,
 ) {
+    val count = groups.size + positions.size
     LazyColumn(
         modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
     ) {
+        itemsIndexed(groups, key = { _, group -> "group:${group.key}" }) { index, group ->
+            SegmentedListItem(
+                onClick = group.onClick,
+                shapes = ListItemDefaults.segmentedShapes(index, count),
+                colors = segmentedListColors(),
+                leadingContent = { Icon(painterResource(R.drawable.ic_folder), contentDescription = null) },
+                supportingContent = { Text(pluralStringResource(R.plurals.group_entries, group.entries, group.entries)) },
+                modifier = Modifier.testTag(TestTags.groupRow(group.name)),
+            ) { Text(group.name, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        }
         itemsIndexed(positions, key = { _, position -> position }) { index, position ->
             val entry = entries[position]
             val open = { onOpen(position) }
-            val shapes = ListItemDefaults.segmentedShapes(index, positions.size)
-            val supporting: (@Composable () -> Unit)? = if (entry.group.isEmpty()) null else {
+            val shapes = ListItemDefaults.segmentedShapes(groups.size + index, count)
+            val supporting: (@Composable () -> Unit)? = if (!showGroup || entry.group.isEmpty()) null else {
                 { Text(entry.group, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             val title = @Composable { Text(titleOf(entry), maxLines = 1, overflow = TextOverflow.Ellipsis) }
