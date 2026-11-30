@@ -56,6 +56,8 @@ internal class StartState(
     val created: String?,
     /** A recent database that couldn't be read, which may have been deleted. */
     val unavailable: RecentDatabases.Recent? = null,
+    /** Names the one-time password from a link waiting for an entry, if there is one. */
+    val pendingOtp: String? = null,
 )
 
 @Composable
@@ -69,6 +71,7 @@ internal fun StartScreen(
     onDismissUnavailable: () -> Unit,
     onDismissCreated: () -> Unit,
     onOpenSettings: () -> Unit,
+    onCancelOtp: () -> Unit = {},
 ) {
     var removing by remember { mutableStateOf<RecentDatabases.Recent?>(null) }
     Surface(Modifier.fillMaxSize()) {
@@ -97,6 +100,9 @@ internal fun StartScreen(
                             style = MaterialTheme.typography.headlineSmall,
                             fontWeight = FontWeight.Bold,
                         )
+                    }
+                    state.pendingOtp?.let {
+                        PendingOtpBanner(it, R.string.otp_pending_open_database, onCancelOtp, Modifier.padding(top = 16.dp))
                     }
                     Spacer(Modifier.height(32.dp))
                     MediumButton(

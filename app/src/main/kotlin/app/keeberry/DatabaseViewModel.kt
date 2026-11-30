@@ -35,6 +35,7 @@ import app.keeberry.kdbx.GroupMissingException
 import app.keeberry.kdbx.KdbxKey
 import app.keeberry.kdbx.KdbxSaver
 import app.keeberry.kdbx.hexString
+import app.keeberry.kdbx.utf8
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -469,8 +470,33 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         if (!canEdit || editor != null) return
         val entry = position?.let { database.entries.getOrNull(it) ?: return }
         if (entry != null && entry.uuid == null) return
-        // A new entry goes in the group the list shows.
-        editor = EntryEditor(entry, database.groups, database.group(browsing))
+        // A new entry goes in the group the list shows. A one-time password from a link goes in it.
+        editor = EntryEditor(entry, database.groups, database.group(browsing)).also { form ->
+            PendingOtp.take()?.let { config ->
+                form.applyLink(config)
+                config.clear()
+            }
+        }
+    }
+
+    /**
+     * Moves the counter-based one-time password of the entry at [position] on to its next code, by
+     * saving the entry with its counter one higher, in whichever field it keeps it.
+     */
+    fun advanceHotp(position: Int) {
+        val database = database ?: return
+        val entry = database.entries.getOrNull(position) ?: return
+        val uuid = entry.uuid ?: return
+        val value = { name: String -> entry.fields.firstOrNull { it.name == name }?.text() }
+        val config = Otp.fromFields(value)?.takeIf { it.type == OtpType.HOTP } ?: return
+        val (name, next) = Otp.advanced(config, value)
+        config.clear()
+        val fields = entry.fields.map { field ->
+            EntryField(field.name, if (field.name == name) utf8(next) else utf8(field.text()), field.protected)
+        } + if (entry.fields.none { it.name == name }) listOf(EntryField(name, utf8(next), false)) else emptyList()
+        changeFile(R.string.entry_save_missing_error, { current, key -> save(current, key, uuid, fields).bytes }) { reopened ->
+            reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.fields?.any { it.name == name && it.text() == next } == true
+        }
     }
 
     /** Shows the group [key] in the list, or the root group for null. */

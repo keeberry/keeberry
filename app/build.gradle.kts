@@ -75,6 +75,7 @@ dependencies {
     implementation(libs.bouncycastle)
     implementation(libs.yubikit.android)
     implementation(libs.yubikit.otp)
+    implementation(libs.zxing.core)
     debugImplementation(libs.compose.ui.tooling)
     // Hosts the activity that Compose tests set content in.
     debugImplementation(libs.compose.ui.test.manifest)

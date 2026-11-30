@@ -117,7 +117,7 @@ class DatabaseActivity : ThemedActivity() {
                     browser = model.database?.let {
                         BrowserState(
                             it, model.canEdit, model.query, model.savedEntry, model.changing, model.changeError, model.showingBin,
-                            model.browsing, model.groupDialog,
+                            model.browsing, model.groupDialog, PendingOtp.label,
                         )
                     },
                     editor = model.editor,
@@ -164,6 +164,8 @@ class DatabaseActivity : ThemedActivity() {
                     ),
                     // Shown in place, so leaving the app from them still locks the database.
                     settings = settings.state.takeIf { settings.showing },
+                    onNextOtp = model::advanceHotp,
+                    onCancelOtp = PendingOtp::cancel,
                     groupActions = GroupActions(
                         onBrowse = model::browse,
                         onOpen = model::openGroupDialog,

@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,6 +123,7 @@ import app.keeberry.DatabaseClipboard
 import app.keeberry.DatabaseViewModel
 import app.keeberry.EntryEditor
 import app.keeberry.MasterKeyChange
+import app.keeberry.Otp
 import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseField
@@ -166,6 +168,8 @@ internal class BrowserState(
     /** The group the list shows, by key, or null for the root group. */
     val browsing: String? = null,
     val groupDialog: DatabaseViewModel.GroupDialog? = null,
+    /** Names the one-time password from a link waiting for an entry, if there is one. */
+    val pendingOtp: String? = null,
 )
 
 /**
@@ -211,13 +215,16 @@ internal fun DatabaseScreen(
     settings: SettingsState? = null,
     settingsActions: SettingsActions = SettingsActions(),
     groupActions: GroupActions = GroupActions(),
+    onNextOtp: (Int) -> Unit = {},
+    onCancelOtp: () -> Unit = {},
 ) {
     // The list and the open entry keep their place while the entry form or the recycle bin covers them.
     val browserState = rememberSaveableStateHolder()
     if (browser != null) {
         val actions = BrowserActions(
             onBack, onLock, onSavedEntryShown, onNewEntry, onEditEntry, onDeleteEntry, onRestoreEntry, onEmptyBin, onDismissChange,
-            onShowBin, keyActions.onStart, settingsActions.onOpen, groupActions,
+            onShowBin, keyActions.onStart, settingsActions.onOpen, groupActions, onNextOtp,
+            browser.pendingOtp.takeIf { browser.canEdit }, onCancelOtp,
         )
         // The bin starts at its list each time it opens.
         LaunchedEffect(browser.showingBin) { if (!browser.showingBin) browserState.removeState("bin") }
@@ -320,6 +327,10 @@ private class BrowserActions(
     val onChangeKey: () -> Unit,
     val onOpenSettings: () -> Unit,
     val groups: GroupActions,
+    val onNextOtp: (Int) -> Unit,
+    /** Names the one-time password from a link waiting for an entry, if there is one, and drops it. */
+    val pendingOtp: String?,
+    val onCancelOtp: () -> Unit,
 )
 
 /** An item of the more-options menu. */
@@ -590,8 +601,15 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                         // Beside the details, the list shows which entry they belong to.
                         selection = if (detailShown) Selection(open?.let(positions::get)) else null,
                         onOpen = { position ->
-                            val key = keyOf(entries[position], position)
-                            scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, key) }
+                            // With a one-time password waiting, choosing an entry opens its form with it added.
+                            if (actions.pendingOtp != null && !bin) actions.onEditEntry(position)
+                            else {
+                                val key = keyOf(entries[position], position)
+                                scope.launch { navigator.navigateTo(ListDetailPaneScaffoldRole.Detail, key) }
+                            }
+                        },
+                        banner = actions.pendingOtp.takeIf { !bin }?.let { label ->
+                            { PendingOtpBanner(label, R.string.otp_pending_choose_entry, actions.onCancelOtp, Modifier.padding(horizontal = 16.dp)) }
                         },
                         // Beside the details, results drop down under the bar; alone, they fill the window.
                         docked = listShown && detailShown,
@@ -624,6 +642,10 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                             onRestore = if (changeable && bin) { { confirmingRestore = true } } else null,
                             onDelete = if (changeable) { { confirmingDelete = true } } else null,
                             deleteLabel = if (bin) R.string.entry_delete_forever_action else R.string.entry_delete_action,
+                            onNextOtp = if (changeable && !bin) { { actions.onNextOtp(position) } } else null,
+                            changing = state.changing,
+                            // A delete or restore shows its own error in its dialog.
+                            changeError = state.changeError.takeIf { !confirmingDelete && !confirmingRestore },
                         )
                         val title = titleOf(entry)
                         val dismiss = {
@@ -866,6 +888,8 @@ private fun EntryList(
     shown: List<Int>,
     /** Whether each entry names its group. */
     showGroup: Boolean,
+    /** Shown above the list, under the search bar. */
+    banner: (@Composable () -> Unit)? = null,
     empty: Int,
     query: TextFieldState,
     selection: Selection?,
@@ -875,7 +899,10 @@ private fun EntryList(
     modifier: Modifier,
 ) {
     if (entries.isEmpty() && groups.isEmpty()) {
-        Placeholder(empty, modifier)
+        Column(modifier.fillMaxSize()) {
+            banner?.invoke()
+            Placeholder(empty)
+        }
         return
     }
     val search = rememberSearchBarState()
@@ -900,6 +927,7 @@ private fun EntryList(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
                 .onSizeChanged { barWidth = with(density) { it.width.toDp() } },
         )
+        banner?.invoke()
         if (groups.isEmpty() && shown.isEmpty()) Placeholder(R.string.group_empty)
         else EntryItems(entries, shown, selection, open, bottomPadding = bottomPadding, groups = groups, showGroup = showGroup)
     }
@@ -1050,12 +1078,22 @@ private fun EntryDetails(
     onRestore: (() -> Unit)?,
     onDelete: (() -> Unit)?,
     deleteLabel: Int,
+    /** Moves a counter-based one-time password on to its next code, when the entry can be changed. */
+    onNextOtp: (() -> Unit)? = null,
+    changing: Boolean = false,
+    changeError: Int? = null,
 ) {
+    // The one-time password, if the entry has one KeeBerry can read, shows as a live code in place
+    // of the fields that store it, right after the password.
+    val otp = remember(entry) { Otp.fromFields { name -> entry.fields.firstOrNull { it.name == name }?.text() } }
+    DisposableEffect(otp) { onDispose { otp?.clear() } }
     // Standard fields first in the order KeePass shows them, then custom fields as stored.
-    val fields = remember(entry) {
-        entry.fields.filter { it.name != "Title" }
+    val fields = remember(entry, otp) {
+        entry.fields.filter { it.name != "Title" && (otp == null || !Otp.isOtpField(it.name)) }
             .sortedBy { field -> STANDARD_FIELDS.indexOf(field.name).let { if (it < 0) STANDARD_FIELDS.size else it } }
     }
+    val otpAt = fields.indexOfFirst { it.name == "Password" }.let { if (it < 0) 0 else it + 1 }
+    val count = fields.size + if (otp != null) 1 else 0
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -1103,8 +1141,17 @@ private fun EntryDetails(
             verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         ) {
             // KeePass keeps field names unique within an entry.
-            itemsIndexed(fields, key = { _, field -> field.name }) { index, field ->
-                FieldItem(field, ListItemDefaults.segmentedShapes(index, fields.size))
+            itemsIndexed(fields.take(otpAt), key = { _, field -> field.name }) { index, field ->
+                FieldItem(field, ListItemDefaults.segmentedShapes(index, count))
+            }
+            if (otp != null) {
+                item(key = "otp code") {
+                    OtpItem(otp, ListItemDefaults.segmentedShapes(otpAt, count), onNextOtp, changing, changeError.takeIf { onNextOtp != null })
+                }
+            }
+            itemsIndexed(fields.drop(otpAt), key = { _, field -> field.name }) { index, field ->
+                val at = otpAt + index + if (otp != null) 1 else 0
+                FieldItem(field, ListItemDefaults.segmentedShapes(at, count))
             }
         }
     }

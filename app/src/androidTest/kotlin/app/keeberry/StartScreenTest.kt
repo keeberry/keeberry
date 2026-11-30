@@ -1,11 +1,14 @@
 package app.keeberry
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -25,6 +28,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import app.keeberry.ui.TestTags
 import java.io.File
 import org.junit.After
@@ -48,6 +52,7 @@ class StartScreenTest {
         context.getSharedPreferences("recent_vaults", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
         AppSettings(context).theme = AppSettings.Theme.SYSTEM
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { PendingOtp.cancel() }
     }
 
     @Test
@@ -204,6 +209,18 @@ class StartScreenTest {
             compose.onNodeWithTag(TestTags.fontOption("GOOGLE_SANS_FLEX")).assertIsNotSelected()
             Espresso.pressBack()
             compose.onNodeWithTag(TestTags.FONT).assert(hasText(context.getString(R.string.font_roboto)))
+        }
+    }
+
+    @Test
+    fun anOtpauthLinkWaitsOnTheStartScreenUntilCancelled() {
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val link = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQ&issuer=Example"
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            compose.waitUntil(10_000) { compose.onAllNodes(hasTestTag(TestTags.PENDING_OTP)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(context.getString(R.string.otp_pending_named, "Example · alice")).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.cancel)).performClick()
+            compose.onAllNodes(hasTestTag(TestTags.PENDING_OTP)).assertCountEquals(0)
         }
     }
 

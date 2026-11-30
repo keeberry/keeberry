@@ -82,6 +82,7 @@ class MainActivity : ThemedActivity() {
                             model.message,
                             model.created,
                             model.unavailable,
+                            PendingOtp.label,
                         ),
                         onOpenDatabase = ::pickDatabase,
                         onCreateDatabase = ::startCreating,
@@ -91,6 +92,7 @@ class MainActivity : ThemedActivity() {
                         onDismissUnavailable = { model.unavailable = null },
                         onDismissCreated = { model.created = null },
                         onOpenSettings = { settings.showing = true },
+                        onCancelOtp = PendingOtp::cancel,
                     )
                 }
             }

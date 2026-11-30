@@ -45,6 +45,10 @@ running Android 9 or later.
   between groups
 - Browses the database group by group, and creates, renames, moves and deletes groups. A deleted
   group goes to the recycle bin with everything in it, and can be restored from there
+- Shows one-time passwords (TOTP, HOTP and Steam Guard codes) with the time left, and sets them
+  up from a secret key, an otpauth:// link, or a QR code in a screenshot. Codes are stored the way
+  KeePassXC and KeePassDX store them, and those in KeePass's own fields show too. Opening an
+  otpauth:// link from a QR scanner lets you pick the entry it belongs to
 - Generates passwords, with the length and kinds of character you choose, or passphrases from the
   EFF's large wordlist, and shows how strong each one is. It can fill an entry's password or a new
   master password
@@ -121,7 +125,8 @@ KeeBerry is licensed under the [GNU General Public License v3.0](LICENSE).
 
 It includes the [Argon2 reference implementation](app/src/main/cpp/argon2), used under CC0 1.0 or
 Apache 2.0, and depends on [Bouncy Castle](https://www.bouncycastle.org/) (MIT license),
-[Yubico YubiKit](https://github.com/Yubico/yubikit-android) and Android Jetpack (Apache 2.0).
+[Yubico YubiKit](https://github.com/Yubico/yubikit-android), [ZXing](https://github.com/zxing/zxing) and
+Android Jetpack (Apache 2.0).
 It bundles the Google Sans Flex, Inter and Roboto fonts, used under the SIL Open Font License 1.1,
 and the [EFF's large wordlist](https://www.eff.org/dice) for passphrases, used under CC BY 3.0 US;
 their licenses are in [`app/src/main/assets/licenses`](app/src/main/assets/licenses).

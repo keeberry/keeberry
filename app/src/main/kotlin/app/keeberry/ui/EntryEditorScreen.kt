@@ -132,9 +132,12 @@ internal fun EntryEditorScreen(form: EntryEditor, onSave: () -> Unit, onDiscard:
                     keyboardType = KeyboardType.Email)
                 SecretField(form.password, stringResource(R.string.field_password), enabled,
                     Modifier.testTag(TestTags.ENTRY_PASSWORD), onGenerate = { generating = true })
+                OtpEditorSection(form, enabled)
                 PlainField(form.url, R.string.field_url, enabled, keyboardType = KeyboardType.Uri)
                 PlainField(form.notes, R.string.field_notes, enabled, multiLine = true)
-                if (form.custom.isNotEmpty()) {
+                // The one-time password's fields show as the section above, not one by one.
+                val others = form.custom.filterNot { it.otp }
+                if (others.isNotEmpty()) {
                     Text(
                         stringResource(R.string.entry_custom_fields),
                         Modifier.padding(top = 24.dp).semantics { heading() },
@@ -142,7 +145,7 @@ internal fun EntryEditorScreen(form: EntryEditor, onSave: () -> Unit, onDiscard:
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                form.custom.forEachIndexed { index, field ->
+                others.forEachIndexed { index, field ->
                     if (index > 0) HorizontalDivider(Modifier.padding(top = 16.dp))
                     CustomFieldEditor(field, enabled, onRemove = { form.removeField(field) })
                 }

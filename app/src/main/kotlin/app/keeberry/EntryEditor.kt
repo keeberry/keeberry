@@ -2,6 +2,7 @@ package app.keeberry
 
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,7 +24,7 @@ internal class EntryEditor(
     startGroup: DatabaseGroup? = null,
 ) {
     /** A field of the entry's own, beyond the standard ones. */
-    class CustomField(name: String = "", value: String = "", protected: Boolean = false) {
+    class CustomField(name: String = "", value: String = "", protected: Boolean = false, val otp: Boolean = false) {
         val name = TextFieldState(name)
         val value = TextFieldState(value)
         var protected by mutableStateOf(protected)
@@ -56,7 +57,32 @@ internal class EntryEditor(
     val url = TextFieldState(text("URL"))
     val notes = TextFieldState(text("Notes"))
     val custom = mutableStateListOf<CustomField>().apply {
-        original?.fields?.filter { it.name !in STANDARD }?.forEach { add(CustomField(it.name, it.text(), it.protected)) }
+        original?.fields?.filter { it.name !in STANDARD }?.forEach {
+            add(CustomField(it.name, it.text(), it.protected, otp = Otp.isOtpField(it.name)))
+        }
+    }
+
+    /**
+     * The one-time password the form's OTP fields describe, in any format KeePass apps store, or null.
+     * The form lists those fields apart from the other custom fields, and shows this instead.
+     */
+    val otp: OtpConfig?
+        get() = Otp.fromFields { name -> custom.firstOrNull { it.otp && it.name.text.contentEquals(name) }?.value?.text?.toString() }
+
+    /**
+     * Replaces any one-time password the entry had with [config], stored as KeePassXC and KeePassDX
+     * store it: an `otp` field holding its otpauth:// link, hidden like a password. Null removes it.
+     */
+    fun setOtp(config: OtpConfig?) {
+        custom.filter { it.otp }.forEach(::removeField)
+        if (config != null) custom.add(CustomField(Otp.FIELD, config.uri(), protected = true, otp = true))
+    }
+
+    /** Adds [config] from a link, and for a new entry names it after the site and account the link gives. */
+    fun applyLink(config: OtpConfig) {
+        setOtp(config)
+        if (isNew && title.text.isEmpty()) title.setTextAndPlaceCursorAtEnd(config.issuer)
+        if (isNew && userName.text.isEmpty()) userName.setTextAndPlaceCursorAtEnd(config.account)
     }
     private val initialCustom = custom.toList()
 

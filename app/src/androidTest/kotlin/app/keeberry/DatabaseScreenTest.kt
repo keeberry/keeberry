@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -55,6 +56,7 @@ class DatabaseScreenTest {
     fun resetSettings() {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
         AppSettings(context).theme = AppSettings.Theme.SYSTEM
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { PendingOtp.cancel() }
     }
 
     @Test
@@ -228,6 +230,75 @@ class DatabaseScreenTest {
         compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.CONFIRM_MOVE_GROUP)).fetchSemanticsNodes().isEmpty() }
         savedFile().use { database ->
             assertEquals("Passwords / Archive / Work", database.entries.single { it.title == "Work entry" }.group)
+        }
+    }
+
+    @Test
+    fun setsUpATimeBasedOneTimePasswordAndShowsItsCode() = withDatabase {
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        compose.onNodeWithTag(TestTags.SET_UP_OTP).performScrollTo().performClick()
+        compose.onNodeWithTag(TestTags.OTP_SECRET).performTextInput("not base 32!")
+        compose.onNodeWithTag(TestTags.ADD_OTP).performScrollTo().performClickWhenSettled(compose)
+        compose.onNodeWithText(context.getString(R.string.otp_invalid)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.OTP_SECRET).performTextClearance()
+        compose.onNodeWithTag(TestTags.OTP_SECRET).performTextInput(RFC_SECRET)
+        compose.onNodeWithTag(TestTags.ADD_OTP).performScrollTo().performClickWhenSettled(compose)
+        compose.onAllNodes(hasTestTag(TestTags.OTP_SETUP)).assertCountEquals(0)
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        // The details show the code of the moment, which may have just turned over.
+        val config = Otp.fromFields(mapOf("otp" to "otpauth://totp/x?secret=$RFC_SECRET")::get)!!
+        // The code is one part of its row, which reads as a whole.
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag(TestTags.OTP_CODE), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        val shown = compose.onNodeWithTag(TestTags.OTP_CODE, useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsProperties.ContentDescription].single()
+        val now = System.currentTimeMillis()
+        assertTrue(shown, shown in listOf(now - 30_000, now, now + 30_000).map(config::code))
+        savedFile().use { database ->
+            val stored = database.entries.single { it.title == "Sample entry" }.fields.single { it.name == "otp" }
+            assertTrue(stored.text().startsWith("otpauth://totp/"))
+            assertTrue(stored.protected)
+        }
+    }
+
+    @Test
+    fun movesACounterBasedOneTimePasswordOnToItsNextCode() = withDatabase {
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        compose.onNodeWithTag(TestTags.SET_UP_OTP).performScrollTo().performClick()
+        compose.onNodeWithTag(TestTags.OTP_SECRET).performTextInput("otpauth://hotp/Bank?secret=$RFC_SECRET&counter=0")
+        compose.onNodeWithTag(TestTags.ADD_OTP).performScrollTo().performClickWhenSettled(compose)
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        // RFC 4226's codes for counters 0 and 1.
+        compose.waitUntil(5_000) { compose.onAllNodes(hasContentDescription("755224")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TestTags.NEXT_OTP).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasContentDescription("287082")).fetchSemanticsNodes().isNotEmpty() }
+        savedFile().use { database ->
+            val stored = database.entries.single { it.title == "Sample entry" }.fields.single { it.name == "otp" }.text()
+            assertTrue(stored, stored.contains("counter=1"))
+        }
+    }
+
+    @Test
+    fun aLinkFromAnotherAppWaitsForTheEntryChosen() = withDatabase {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            PendingOtp.offer(Otp.parseUri("otpauth://totp/Example:alice?secret=$RFC_SECRET&issuer=Example"))
+        }
+        unlock()
+        compose.onNodeWithTag(TestTags.PENDING_OTP).assertIsDisplayed()
+        // Choosing an entry opens its form with the one-time password added.
+        compose.onNodeWithText("Second entry").performClick()
+        compose.onNodeWithTag(TestTags.REMOVE_OTP).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        compose.onAllNodes(hasTestTag(TestTags.PENDING_OTP)).assertCountEquals(0)
+        savedFile().use { database ->
+            val otp = database.entries.single { it.title == "Second entry" }.fields.single { it.name == "otp" }.text()
+            assertTrue(otp, otp.startsWith("otpauth://totp/Example:alice?secret=$RFC_SECRET"))
         }
     }
 
@@ -573,6 +644,9 @@ class DatabaseScreenTest {
     }
 
     private var fixture = ""
+
+    /** RFC 4226's test secret, in base32. */
+    private val RFC_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 
     /** The fixture file as the app left it. */
     private fun savedFile(password: String = "fixture-only"): Database = File(context.cacheDir, "fixtures/$fixture").inputStream().use {

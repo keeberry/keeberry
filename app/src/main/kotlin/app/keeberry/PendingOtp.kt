@@ -1,0 +1,32 @@
+package app.keeberry
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * A one-time password from an otpauth:// link another app opened, such as a QR scanner, waiting to
+ * be added to an entry. It lives in memory only, so it's gone if the process ends, and the screens
+ * show it until it's used or cancelled. Read and written on the main thread.
+ */
+internal object PendingOtp {
+    var config by mutableStateOf<OtpConfig?>(null)
+        private set
+
+    /** What the link names, such as "Example · alice@example.com", for the screens to show. */
+    val label: String?
+        get() = config?.let { listOf(it.issuer, it.account).filter(String::isNotBlank).joinToString(" · ") }
+
+    fun offer(config: OtpConfig) {
+        this.config?.clear()
+        this.config = config
+    }
+
+    /** Hands the waiting one-time password over, to an entry form that now holds it. */
+    fun take(): OtpConfig? = config.also { config = null }
+
+    fun cancel() {
+        config?.clear()
+        config = null
+    }
+}

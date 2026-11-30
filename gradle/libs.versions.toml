@@ -19,6 +19,7 @@ junit = "4.13.2"
 lifecycle = "2.11.0"
 ndk = "30.0.16248370"
 yubikit = "3.3.0"
+zxing = "3.5.3"
 
 [libraries]
 androidx-activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
@@ -43,6 +44,7 @@ junit = { module = "junit:junit", version.ref = "junit" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 yubikit-android = { module = "com.yubico.yubikit:android", version.ref = "yubikit" }
 yubikit-otp = { module = "com.yubico.yubikit:yubiotp", version.ref = "yubikit" }
+zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
