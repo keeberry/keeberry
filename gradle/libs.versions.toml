@@ -1,5 +1,5 @@
 [versions]
-agp = "9.5.2"
+agp = "9.5.3"
 # AGP's built-in Kotlin, raised to match the Compose compiler plugin.
 kotlin = "2.4.21"
 activity = "1.13.0"
