@@ -38,21 +38,25 @@ internal class KdbxHeader private constructor(
     val legacyStreamId: Int get() = field(10, 4).littleEndian().int
 
     /**
-     * This KDBX 4 header with [replacements] for some fields, in the original field order. Fields
-     * KeeBerry doesn't know, such as public custom data, are kept as they are.
+     * This header with [replacements] for some fields, in the original field order, and in the field
+     * layout of its own version. Fields KeeBerry doesn't know, such as public custom data, are kept
+     * as they are.
      */
-    fun rebuilt(replacements: Map<Int, ByteArray>): ByteArray {
-        checkKdbx(major == 4, KdbxFailure.UNSUPPORTED)
-        return ByteArrayOutputStream().apply {
-            write(encoded, 0, 12)
-            for ((id, value) in fields) writeField(id, replacements[id] ?: value)
-            writeField(0, "\r\n\r\n".toByteArray(Charsets.US_ASCII))
-        }.toByteArray()
-    }
+    fun rebuilt(replacements: Map<Int, ByteArray>): ByteArray = ByteArrayOutputStream().apply {
+        write(encoded, 0, 12)
+        for ((id, value) in fields) writeField(id, replacements[id] ?: value)
+        writeField(0, "\r\n\r\n".toByteArray(Charsets.US_ASCII))
+    }.toByteArray()
 
+    /** KDBX 3 gives each field's length in two bytes, KDBX 4 in four. */
     private fun ByteArrayOutputStream.writeField(id: Int, value: ByteArray) {
         write(id)
-        write(ByteBuffer.allocate(4).order(LITTLE_ENDIAN).putInt(value.size).array())
+        if (major == 3) {
+            checkKdbx(value.size <= 0xffff, KdbxFailure.LIMIT)
+            write(ByteBuffer.allocate(2).order(LITTLE_ENDIAN).putShort(value.size.toShort()).array())
+        } else {
+            write(ByteBuffer.allocate(4).order(LITTLE_ENDIAN).putInt(value.size).array())
+        }
         write(value)
     }
 

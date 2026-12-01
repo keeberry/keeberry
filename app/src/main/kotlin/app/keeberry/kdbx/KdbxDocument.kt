@@ -6,6 +6,7 @@ import java.io.DataInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.Writer
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.zip.GZIPInputStream
@@ -50,7 +51,10 @@ internal class XmlNode(val name: String, val attributes: MutableList<Pair<String
     }
 }
 
-/** A decrypted KDBX 4 payload: the inner header's attachments and the XML document. */
+/**
+ * A decrypted payload: the XML document, and for KDBX 4 the inner header's attachments. A KDBX 3
+ * document keeps its attachments in its own Meta element instead.
+ */
 internal class KdbxDocument(val header: KdbxHeader, val binaries: List<ByteArray>, val root: XmlNode) {
     fun clear() {
         root.clear()
@@ -132,8 +136,8 @@ internal class KdbxDocument(val header: KdbxHeader, val binaries: List<ByteArray
 
     companion object {
         /**
-         * Reads a decrypted KDBX 4 payload whole, checking every block. [payload] is still
-         * compressed if the header says so.
+         * Reads a decrypted payload whole, checking every block. [payload] is still compressed if the
+         * header says so. KDBX 3 names its inner stream in the header, KDBX 4 in an inner header.
          */
         fun read(
             header: KdbxHeader,
@@ -147,7 +151,9 @@ internal class KdbxDocument(val header: KdbxHeader, val binaries: List<ByteArray
             var root: XmlNode? = null
             var success = false
             try {
-                val decrypt = readInnerHeader(source, binaries, chaCha20)
+                val decrypt = if (header.major == 3) {
+                    innerStream(header.legacyStreamId, header.legacyStreamKey, chaCha20)
+                } else readInnerHeader(source, binaries, chaCha20)
                 val handler = TreeBuilder(decrypt)
                 try {
                     parseXml(source, handler)
@@ -297,7 +303,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
      */
     fun apply(document: KdbxDocument, uuid: ByteArray?, fields: List<EntryField>, group: ByteArray? = null): ByteArray {
         val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
-        val time = kdbxTime(now())
+        val time = documentTime(document.header, now())
         if (uuid == null) {
             val top = root.child("Group") ?: throw KdbxException(KdbxFailure.CORRUPT)
             val target = if (group == null) top else findGroup(top, group) ?: throw GroupMissingException()
@@ -336,7 +342,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val entry = path.last()
         val parent = path[path.size - 2]
         val meta = document.root.child("Meta")
-        val time = kdbxTime(now())
+        val time = documentTime(document.header, now())
         val useBin = meta != null && meta.child("RecycleBinEnabled")?.text?.trim()?.equals("false", ignoreCase = true) != true
         if (useBin) {
             val bin = recycleBin(meta, top, time)
@@ -369,7 +375,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val entry = path.last()
         val previous = entry.child("PreviousParentGroup")?.text?.let(::decodeUuid)?.let { findGroup(top, it) }
         val outside = previous?.takeIf { group -> uuidOf(group)?.let { findGroup(bin, it) } == null }
-        move(document, entry, path[path.size - 2], outside ?: top, kdbxTime(now()))
+        move(document, entry, path[path.size - 2], outside ?: top, documentTime(document.header, now()))
     }
 
     /**
@@ -396,7 +402,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val found = entries.map { entry -> uuidOf(entry)?.takeIf { it.size == 16 }?.hexString().orEmpty() }
         if (found.sorted() != expected.sorted()) throw BinChangedException()
         if (bin == null) return
-        val time = kdbxTime(now())
+        val time = documentTime(document.header, now())
         val deleted = root.child("DeletedObjects") ?: root.add("DeletedObjects")
         for (node in entries + groups) {
             val uuid = uuidOf(node)?.takeIf { it.size == 16 } ?: continue
@@ -413,7 +419,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
     fun addGroup(document: KdbxDocument, parent: ByteArray, uuid: ByteArray, name: String) {
         val top = topGroup(document)
         val target = findGroup(top, parent)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
-        target.children.add(newGroup(uuid, name, kdbxTime(now())))
+        target.children.add(newGroup(uuid, name, documentTime(document.header, now())))
     }
 
     /** Renames the group [uuid], which can be the root group. */
@@ -425,7 +431,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             group.children.add(at + 1, node)
         }
         node.text = name
-        val time = kdbxTime(now())
+        val time = documentTime(document.header, now())
         val times = group.child("Times") ?: group.add("Times").also { addTimes(it, time) }
         for (field in listOf("LastModificationTime", "LastAccessTime")) {
             (times.child(field) ?: times.add(field)).text = time
@@ -443,7 +449,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val group = path.last()
         val destination = findGroup(top, target)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
         require(findGroup(group, target) == null) { "A group can't move into itself" }
-        moveNode(document, group, path[path.size - 2], destination, kdbxTime(now()))
+        moveNode(document, group, path[path.size - 2], destination, documentTime(document.header, now()))
     }
 
     /**
@@ -460,7 +466,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val group = path.last()
         val parent = path[path.size - 2]
         val meta = document.root.child("Meta")
-        val time = kdbxTime(now())
+        val time = documentTime(document.header, now())
         val named = meta?.let(::named)?.let { findGroup(top, it) }
         require(group !== named) { "The recycle bin can't be deleted into itself" }
         val useBin = meta != null && meta.child("RecycleBinEnabled")?.text?.trim()?.equals("false", ignoreCase = true) != true
@@ -487,7 +493,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val group = path.last()
         val previous = group.child("PreviousParentGroup")?.text?.let(::decodeUuid)?.let { findGroup(top, it) }
         val outside = previous?.takeIf { candidate -> uuidOf(candidate)?.let { findGroup(bin, it) } == null }
-        moveNode(document, group, path[path.size - 2], outside ?: top, kdbxTime(now()))
+        moveNode(document, group, path[path.size - 2], outside ?: top, documentTime(document.header, now()))
     }
 
     /** Removes [nodes] for good, listing every entry and group in them under the deleted objects. */
@@ -735,6 +741,7 @@ internal class KdbxSaver(
         val document = reader.decryptWithKey(ByteArrayInputStream(current), key) { header, payload ->
             KdbxDocument.read(header, payload, chaCha20, checkCancelled)
         }
+        if (document.header.major == 3) return changeLegacyKey(current, document, password, keyFile, challengeResponse)
         var transformed: ByteArray? = null
         try {
             val parameters = kdfParametersWithNewSalt(document.header.kdfParameters, random)
@@ -745,7 +752,7 @@ internal class KdbxSaver(
                 transformKey(header, password, it, argon2, aesKdf, checkCancelled, challengeResponse, onStage)
             }
             document.root.child("Meta")?.let { meta ->
-                (meta.child("MasterKeyChanged") ?: meta.add("MasterKeyChanged")).text = kdbxTime(now())
+                (meta.child("MasterKeyChanged") ?: meta.add("MasterKeyChanged")).text = documentTime(document.header, now())
             }
             val output = ByteArrayOutputStream(current.size + 4096)
             KdbxWriter(random = random, now = now, chaCha20 = chaCha20)
@@ -753,6 +760,53 @@ internal class KdbxSaver(
             return Rekeyed(output.toByteArray(), KdbxKey(transformed.copyOf()))
         } finally {
             transformed?.fill(0)
+            document.clear()
+        }
+    }
+
+    /**
+     * [changeKey] for a KDBX 3 database, which stays KDBX 3. Its master seed and AES-KDF seed are new,
+     * the rounds stay, and a YubiKey answers the new master seed, as KDBX 3 asks it. Clears [document].
+     */
+    private fun changeLegacyKey(
+        current: ByteArray,
+        document: KdbxDocument,
+        password: CharArray?,
+        keyFile: (() -> InputStream)?,
+        challengeResponse: ((ByteArray) -> ByteArray)?,
+    ): Rekeyed {
+        var transformed: ByteArray? = null
+        var encryptionKey: ByteArray? = null
+        try {
+            val masterSeed = ByteArray(32).also(random::nextBytes)
+            val transformSeed = ByteArray(32).also(random::nextBytes)
+            val encoded = document.header.rebuilt(mapOf(4 to masterSeed, 5 to transformSeed))
+            val header = KdbxHeader.read(DataInputStream(ByteArrayInputStream(encoded)))
+            // KDBX 3 adds the YubiKey's response after the KDF, not to the composite key.
+            transformed = if (keyFile == null) {
+                transformKey(header, password, null, argon2, aesKdf, checkCancelled, null, onStage)
+            } else keyFile().use {
+                transformKey(header, password, it, argon2, aesKdf, checkCancelled, null, onStage)
+            }
+            val digest = MessageDigest.getInstance("SHA-256").apply {
+                update(masterSeed)
+                if (challengeResponse != null) {
+                    checkCancelled()
+                    updateYubiKeyResponse(masterSeed, challengeResponse)
+                    checkCancelled()
+                }
+            }
+            val finalKey = digest.digest(transformed)
+            encryptionKey = finalKey
+            document.root.child("Meta")?.let { meta ->
+                (meta.child("MasterKeyChanged") ?: meta.add("MasterKeyChanged")).text = documentTime(header, now())
+            }
+            val output = ByteArrayOutputStream(current.size + 4096)
+            KdbxWriter(random = random, now = now, chaCha20 = chaCha20).saveLegacy(output, header, finalKey, document)
+            return Rekeyed(output.toByteArray(), KdbxKey(finalKey.copyOf()))
+        } finally {
+            transformed?.fill(0)
+            encryptionKey?.fill(0)
             document.clear()
         }
     }
@@ -784,12 +838,14 @@ internal class KdbxSaver(
         val document = reader.decryptWithKey(ByteArrayInputStream(current), key) { header, payload ->
             KdbxDocument.read(header, payload, chaCha20, checkCancelled)
         }
+        // For KDBX 3, the kept key is the final encryption key rather than the KDF's output.
         val transformed = key.transformed()
         try {
             edit(document)
             val output = ByteArrayOutputStream(current.size + 4096)
-            KdbxWriter(random = random, now = now, chaCha20 = chaCha20)
-                .save(output, document.header, transformed, document.binaries, document::write)
+            val writer = KdbxWriter(random = random, now = now, chaCha20 = chaCha20)
+            if (document.header.major == 3) writer.saveLegacy(output, document.header, transformed, document)
+            else writer.save(output, document.header, transformed, document.binaries, document::write)
             return output.toByteArray()
         } finally {
             transformed.fill(0)

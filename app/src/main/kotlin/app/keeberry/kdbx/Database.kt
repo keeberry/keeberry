@@ -3,8 +3,9 @@ package app.keeberry.kdbx
 import java.io.Closeable
 
 /**
- * An unlocked database. [key] is the derived master key of a KDBX 4 database, which lets it be saved
- * without asking for the credentials again. KDBX 3 databases have none and stay read only.
+ * An unlocked database. [key] lets it be saved without asking for the credentials again: the derived
+ * master key of a KDBX 4 database, or the final encryption key of a KDBX 3 one, which its saves keep
+ * the master seed for.
  * [groups] lists every group outside the recycle bin in document order, the root group first, and
  * [recycleBin] says whether deleting moves entries there instead of removing them.
  * [binned] holds the entries in the recycle bin, its subgroups included. Each one's [DatabaseEntry.group]
@@ -102,7 +103,10 @@ internal class DatabaseField(val name: String, private val bytes: ByteArray, val
     fun clear() = bytes.fill(0)
 }
 
-/** The KDF output of a KDBX 4 database. Combined with a fresh seed it encrypts every save. */
+/**
+ * The KDF output of a KDBX 4 database, which combined with a fresh seed encrypts every save, or the
+ * final encryption key of a KDBX 3 database, whose saves keep its master seed.
+ */
 internal class KdbxKey(private val bytes: ByteArray) : Closeable {
     fun copy(): KdbxKey = KdbxKey(bytes.copyOf())
 

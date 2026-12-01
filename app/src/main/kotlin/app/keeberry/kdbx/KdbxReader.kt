@@ -82,19 +82,24 @@ internal class KdbxReader(
     }
 
     /**
-     * Opens a KDBX 4 database with the master key kept from an earlier unlock, as a save does to read
-     * the file it is about to replace. Credentials that changed since then fail as [KdbxFailure.CREDENTIALS].
+     * Opens a database with the key kept from an earlier unlock, as a save does to read the file it is
+     * about to replace. Credentials that changed since then fail as [KdbxFailure.CREDENTIALS], as does
+     * a KDBX 3 file another app saved since, which gives it a new master seed.
      */
     fun open(input: InputStream, key: KdbxKey): Database = decryptWithKey(input, key) { header, payload ->
-        readPayload(payload, header, null).withKey(key.copy())
+        // A KDBX 3 payload repeats the header's hash, which the header just read gives.
+        readPayload(payload, header, if (header.major == 3) sha256(header.encoded) else null).withKey(key.copy())
     }
 
     /** Like [open] with a key, but hands the decrypted, still compressed payload to [read]. */
     fun <T> decryptWithKey(input: InputStream, key: KdbxKey, read: (KdbxHeader, InputStream) -> T): T =
         guarded(input) { source ->
             val header = KdbxHeader.read(source)
-            checkKdbx(header.major == 4, KdbxFailure.UNSUPPORTED)
-            decrypt(source, header, null, { key.transformed() }) { payload, _ -> read(header, payload) }
+            if (header.major == 3) {
+                decrypt(source, header, null, { ByteArray(0) }, legacyKey = key) { payload, _ -> read(header, payload) }
+            } else {
+                decrypt(source, header, null, { key.transformed() }) { payload, _ -> read(header, payload) }
+            }
         }
 
     private fun <T> guarded(input: InputStream, read: (DataInputStream) -> T): T {
@@ -119,11 +124,18 @@ internal class KdbxReader(
         val header = KdbxHeader.read(source)
         var kept: KdbxKey? = null
         try {
-            val database = decrypt(source, header, challengeResponse, {
-                transformKey(header, password, keyFile, argon2, aesKdf, checkCancelled, challengeResponse, onStage)
-                    // Only KDBX 4 can be saved, and its YubiKey response is already in the derived key.
-                    .also { if (header.major == 4) kept = KdbxKey(it.copyOf()) }
-            }) { payload, legacyHeaderHash -> readPayload(payload, header, legacyHeaderHash) }
+            val database = decrypt(
+                source,
+                header,
+                challengeResponse,
+                {
+                    transformKey(header, password, keyFile, argon2, aesKdf, checkCancelled, challengeResponse, onStage)
+                        // KDBX 4's YubiKey response is already in the derived key, which saves reuse.
+                        .also { if (header.major == 4) kept = KdbxKey(it.copyOf()) }
+                },
+                // KDBX 3 adds its YubiKey response after the KDF, so saves reuse the final key.
+                keepLegacyKey = { kept = KdbxKey(it) },
+            ) { payload, legacyHeaderHash -> readPayload(payload, header, legacyHeaderHash) }
             val key = kept ?: return database
             kept = null
             return database.withKey(key)
@@ -141,6 +153,10 @@ internal class KdbxReader(
         header: KdbxHeader,
         challengeResponse: ((ByteArray) -> ByteArray)?,
         transform: () -> ByteArray,
+        /** A KDBX 3 key kept from an earlier unlock, which stands in for the credentials. */
+        legacyKey: KdbxKey? = null,
+        /** Receives a copy of a KDBX 3 database's final key, which [legacyKey] can then be. */
+        keepLegacyKey: ((ByteArray) -> Unit)? = null,
         read: (InputStream, ByteArray?) -> T,
     ): T {
         val cipherId = header.cipherId.hexString()
@@ -159,7 +175,7 @@ internal class KdbxReader(
         } else null
         val transformed = transform()
         try {
-            val encryptionKey = MessageDigest.getInstance("SHA-256").apply {
+            val encryptionKey = legacyKey?.transformed() ?: MessageDigest.getInstance("SHA-256").apply {
                 update(masterSeed)
                 // KDBX 3 uses the master seed as its challenge and adds the response after the KDF.
                 if (header.major == 3 && challengeResponse != null) {
@@ -168,6 +184,7 @@ internal class KdbxReader(
                     checkCancelled()
                 }
             }.digest(transformed)
+            if (header.major == 3 && legacyKey == null) keepLegacyKey?.invoke(encryptionKey.copyOf())
             onStage(KdbxStage.Decrypting)
             val decrypting = try {
                 decryptingStream(cipherId, encryptionKey, iv)

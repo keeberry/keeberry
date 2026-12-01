@@ -29,6 +29,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.KdbxException
 import app.keeberry.kdbx.KdbxFailure
+import app.keeberry.kdbx.KdbxHeader
 import app.keeberry.kdbx.KdbxReader
 import app.keeberry.kdbx.NativeArgon2
 import app.keeberry.ui.TestTags
@@ -70,12 +71,20 @@ class DatabaseScreenTest {
     }
 
     @Test
-    fun kdbx3DatabasesStayReadOnly() = withDatabase("password.kdbx") {
+    fun savesChangesToKdbx3DatabasesAsKdbx3() = withDatabase("password.kdbx") {
         unlock()
-        compose.onNodeWithText(context.getString(R.string.database_read_only)).assertIsDisplayed()
-        compose.onNodeWithTag(TestTags.NEW_ENTRY).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.database_read_only)).assertDoesNotExist()
         compose.onNodeWithText("Sample entry").performClick()
-        compose.onNodeWithTag(TestTags.EDIT_ENTRY).assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        compose.onNodeWithTag(TestTags.ENTRY_USERNAME).performTextClearance()
+        compose.onNodeWithTag(TestTags.ENTRY_USERNAME).performTextInput("kdbx3-user")
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        savedFile().use { database ->
+            assertEquals("kdbx3-user", database.entries.single().fields.single { it.name == "UserName" }.text())
+        }
+        val header = File(context.cacheDir, "fixtures/password.kdbx").inputStream().use { KdbxHeader.read(java.io.DataInputStream(it)) }
+        assertEquals(3, header.major)
     }
 
     @Test

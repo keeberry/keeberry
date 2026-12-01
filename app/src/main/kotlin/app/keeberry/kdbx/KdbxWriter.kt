@@ -90,6 +90,35 @@ internal class KdbxWriter(
         }
     }
 
+    /**
+     * Writes a KDBX 3.1 database under the settings of [header], keeping the master seed and KDF
+     * settings it names, so the final key [encryptionKey] from the last unlock still opens it and a
+     * YubiKey isn't asked again: KDBX 3 challenges it with the master seed. The IV, the stream start
+     * bytes and the inner stream key are new, and the document's header hash follows the new header.
+     * Attachments stay where KDBX 3 keeps them, in the document. Closes [output].
+     */
+    fun saveLegacy(output: OutputStream, header: KdbxHeader, encryptionKey: ByteArray, document: KdbxDocument) {
+        checkKdbx(header.major == 3, KdbxFailure.UNSUPPORTED)
+        val iv = randomBytes(header.iv.size)
+        val startBytes = randomBytes(32)
+        val streamKey = randomBytes(32)
+        // KeePass writes Salsa20; a file that used ChaCha20 keeps it.
+        val streamId = if (header.legacyStreamId == CHACHA20_STREAM) CHACHA20_STREAM else SALSA20_STREAM
+        val encoded = header.rebuilt(mapOf(7 to iv, 8 to streamKey, 9 to startBytes, 10 to littleInt(streamId)))
+        // The document repeats the header's hash, which KeePass checks when the document has one.
+        document.root.child("Meta")?.child("HeaderHash")?.text = Base64.getEncoder().encodeToString(sha256(encoded))
+        try {
+            output.write(encoded)
+            val encrypted = encryptingStream(header.cipherId.hexString(), encryptionKey, iv, output)
+            encrypted.write(startBytes)
+            val blocks = HashedBlockOutput(encrypted)
+            val payload = if (header.compression == 1) GZIPOutputStream(blocks) else blocks
+            payload.use { document.write(it, checkNotNull(innerStream(streamId, streamKey, chaCha20))) }
+        } finally {
+            streamKey.fill(0)
+        }
+    }
+
     private fun encryptingStream(cipherId: String, key: ByteArray, iv: ByteArray, target: OutputStream): OutputStream =
         when (cipherId) {
             AES_CIPHER -> CipherOutputStream(target, Cipher.getInstance("AES/CBC/PKCS5Padding").apply {
@@ -263,13 +292,69 @@ internal class KdbxWriter(
         const val CHACHA20_CIPHER = "d6038a2b8b6f4cb5a524339a31dbb59a"
         const val TWOFISH_CIPHER = "ad68f29f576f4bb9a36ad47af965346c"
         const val ARGON2ID_KDF = "9e298b1956db4773b23dfc3ec6f0a1e6"
+        const val SALSA20_STREAM = 2
         const val CHACHA20_STREAM = 3
+    }
+}
+
+/**
+ * KDBX 3's hashed blocks: each block's index, the SHA-256 of its data, its length and the data, then
+ * an empty block with an all-zero hash that ends the stream.
+ */
+private class HashedBlockOutput(private val target: OutputStream) : OutputStream() {
+    private val block = ByteArray(1024 * 1024)
+    private var size = 0
+    private var index = 0
+    private var closed = false
+
+    override fun write(byte: Int) {
+        if (size == block.size) writeBlock()
+        block[size++] = byte.toByte()
+    }
+
+    override fun write(bytes: ByteArray, offset: Int, length: Int) {
+        var written = 0
+        while (written < length) {
+            if (size == block.size) writeBlock()
+            val count = minOf(length - written, block.size - size)
+            bytes.copyInto(block, size, offset + written, offset + written + count)
+            size += count
+            written += count
+        }
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        try {
+            if (size > 0) writeBlock()
+            writeBlock()
+            target.flush()
+        } finally {
+            block.fill(0)
+            target.close()
+        }
+    }
+
+    private fun writeBlock() {
+        target.write(littleInt(index))
+        target.write(if (size == 0) ByteArray(32) else MessageDigest.getInstance("SHA-256").apply { update(block, 0, size) }.digest())
+        target.write(littleInt(size))
+        target.write(block, 0, size)
+        index++
+        size = 0
     }
 }
 
 /** KDBX 4 stores times as base64 of little-endian seconds since 0001-01-01 UTC. */
 internal fun kdbxTime(millis: Long): String =
     Base64.getEncoder().encodeToString(littleLong(Math.floorDiv(millis, 1000L) + 62_135_596_800L))
+
+/** KDBX 3 stores times as ISO 8601 text in UTC, to the second, as KeePass writes them. */
+internal fun isoTime(millis: Long): String = java.time.Instant.ofEpochSecond(Math.floorDiv(millis, 1000L)).toString()
+
+/** [millis] as a time in a document with [header], in its version's format. */
+internal fun documentTime(header: KdbxHeader, millis: Long): String = if (header.major == 3) isoTime(millis) else kdbxTime(millis)
 
 /** Splits the payload into KDBX 4 blocks, each authenticated by its own HMAC-SHA256 key. */
 private class KdbxBlockOutput(private val target: OutputStream, private val hmacKey: ByteArray) : OutputStream() {

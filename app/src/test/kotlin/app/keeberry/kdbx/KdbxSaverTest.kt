@@ -30,9 +30,100 @@ class KdbxSaverTest {
         "modern-twofish.kdbx")
 
     @Test
-    fun keepsTheKeyOfKdbx4DatabasesOnly() {
+    fun keepsAKeyForKdbx3AndKdbx4Databases() {
         open("modern-argon2id.kdbx").use { assertTrue(it.editable) }
-        open("password.kdbx").use { assertFalse(it.editable) }
+        open("password.kdbx").use { assertTrue(it.editable) }
+    }
+
+    @Test
+    fun savesKdbx3DatabasesAsKdbx31ThatTheCredentialsStillOpen() {
+        val original = bytes("password.kdbx")
+        open("password.kdbx").use { database ->
+            val entry = database.entries.single()
+            val saved = saver.save(original, database.key!!, entry.uuid, fields("Edited", "kdbx3-user", "kdbx3-password"))
+            val before = header(original)
+            val after = header(saved.bytes)
+            assertEquals(listOf(3, 1), listOf(after.major, after.minor))
+            assertArrayEquals(before.cipherId, after.cipherId)
+            assertEquals(before.legacyRounds, after.legacyRounds)
+            assertArrayEquals(before.legacyTransformSeed, after.legacyTransformSeed)
+            // The master seed stays, so the kept key opens it; everything random about a save is new.
+            assertArrayEquals(before.masterSeed, after.masterSeed)
+            assertFalse(before.iv.contentEquals(after.iv))
+            assertFalse(before.legacyStartBytes.contentEquals(after.legacyStartBytes))
+            assertFalse(before.legacyStreamKey.contentEquals(after.legacyStreamKey))
+            // Any KeePass app opens it with the password, and the reader checks the header hash.
+            reader.open(saved.bytes.inputStream(), password()).use { reopened ->
+                val edited = reopened.entries.single()
+                assertEquals("Edited", edited.title)
+                assertEquals("kdbx3-password", edited.field("Password").text())
+                assertTrue(edited.field("Password").protected)
+                assertTrue(reopened.editable)
+            }
+            saver.open(saved.bytes, database.key).close()
+            // KDBX 3 times are ISO 8601 text, which is what KeePass reads in this version.
+            val document = document(saved.bytes, database.key)
+            val times = entries(document.root).single().child("Times")!!
+            assertEquals("2023-11-14T22:13:20Z", times.child("LastModificationTime")!!.text)
+            assertEquals(
+                Base64.getEncoder().encodeToString(sha256(after.encoded)),
+                document.root.child("Meta")!!.child("HeaderHash")!!.text,
+            )
+            document.clear()
+        }
+    }
+
+    @Test
+    fun savesKdbx3DatabasesWithAKeyFile() {
+        val original = bytes("key-only.kdbx")
+        keyFile().use { key ->
+            reader.open(original.inputStream(), null, key).use { database ->
+                val deleted = saver.delete(original, database.key!!, database.entries.single().uuid!!)
+                keyFile().use { again ->
+                    reader.open(deleted.inputStream(), null, again).use { reopened ->
+                        assertTrue(reopened.entries.isEmpty())
+                        assertEquals(1, reopened.binned.size)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun savesAKdbx3YubiKeyDatabaseWithoutAskingTheKeyAgain() {
+        val original = bytes("yubikey-legacy.kdbx")
+        reader.open(original.inputStream(), null, null, ::legacyYubiKey).use { database ->
+            val saved = saver.save(original, database.key!!, null, fields("Added", "", "secret"))
+            var asked = 0
+            reader.open(saved.bytes.inputStream(), null, null) { challenge ->
+                asked++
+                legacyYubiKey(challenge)
+            }.use { reopened -> assertTrue(reopened.entries.any { entry -> entry.title == "Added" }) }
+            assertEquals(1, asked)
+        }
+    }
+
+    @Test
+    fun changesTheMasterKeyOfAKdbx3DatabaseAndKeepsItKdbx3() {
+        val original = bytes("password.kdbx")
+        open("password.kdbx").use { database ->
+            val rekeyed = saver.changeKey(original, database.key!!, "changed".toCharArray())
+            val before = header(original)
+            val after = header(rekeyed.bytes)
+            assertEquals(3, after.major)
+            assertFalse(before.masterSeed.contentEquals(after.masterSeed))
+            assertFalse(before.legacyTransformSeed.contentEquals(after.legacyTransformSeed))
+            assertEquals(before.legacyRounds, after.legacyRounds)
+            reader.open(rekeyed.bytes.inputStream(), "changed".toCharArray()).use { assertSampleTitle(it) }
+            val old = assertThrows(KdbxException::class.java) { reader.open(rekeyed.bytes.inputStream(), password()).close() }
+            assertEquals(KdbxFailure.CREDENTIALS, old.failure)
+            // The new key saves it from here on, and a YubiKey can be added to it.
+            saver.save(rekeyed.bytes, rekeyed.key, null, fields("After", "", "")).bytes.let { saved ->
+                reader.open(saved.inputStream(), "changed".toCharArray()).use { assertTrue(it.entries.any { entry -> entry.title == "After" }) }
+            }
+            val withKey = saver.changeKey(original, database.key, "both".toCharArray(), null, ::legacyYubiKey)
+            reader.open(withKey.bytes.inputStream(), "both".toCharArray(), null, ::legacyYubiKey).use { assertSampleTitle(it) }
+        }
     }
 
     @Test
@@ -160,11 +251,12 @@ class KdbxSaverTest {
 
     @Test
     fun closingTheDatabaseWipesItsKey() {
-        val database = open("modern-argon2id.kdbx")
-        val key = database.key!!
-        database.close()
-        assertTrue(key.transformed().all { it == 0.toByte() })
-        assertNull(open("password.kdbx").use { it.key })
+        for (file in listOf("modern-argon2id.kdbx", "password.kdbx")) {
+            val database = open(file)
+            val key = database.key!!
+            database.close()
+            assertTrue(file, key.transformed().all { it == 0.toByte() })
+        }
     }
 
     @Test
@@ -646,6 +738,16 @@ class KdbxSaverTest {
     private fun password(): CharArray = "fixture-only".toCharArray()
 
     private fun modernKeyFile() = ByteArray(32) { (it + 0x60).toByte() }.inputStream()
+
+    private fun assertSampleTitle(database: Database) = assertEquals(listOf("Sample entry"), database.entries.map { it.title })
+
+    private fun keyFile() = bytes("fixture.keyx").inputStream()
+
+    /** A fixed-length slot, as the KDBX 3 fixture was made with: the HMAC covers the whole padded challenge. */
+    private fun legacyYubiKey(challenge: ByteArray): ByteArray = javax.crypto.Mac.getInstance("HmacSHA1").run {
+        init(SecretKeySpec(ByteArray(20) { (it + 1).toByte() }, "HmacSHA1"))
+        doFinal(challenge)
+    }
 
     private fun modernYubiKey(challenge: ByteArray): ByteArray = javax.crypto.Mac.getInstance("HmacSHA1").run {
         init(SecretKeySpec(ByteArray(20) { (it + 1).toByte() }, "HmacSHA1"))

@@ -30,7 +30,8 @@ running Android 9 or later.
 
 ### Core features
 
-- Opens KeePass databases in KDBX 3 and KDBX 4 format
+- Opens and saves KeePass databases in KDBX 3 and KDBX 4 format, keeping each in the format it has,
+  so the apps you already use with a database still open it
 - Creates new KDBX 4 databases protected by a master password, a key file, a YubiKey, or any
   combination of them, and can generate a new key file for you
 - Unlocks with a master password, a key file, a YubiKey, or any combination of them
