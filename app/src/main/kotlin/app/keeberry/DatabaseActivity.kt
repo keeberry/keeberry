@@ -89,9 +89,10 @@ class DatabaseActivity : ThemedActivity() {
         // After a configuration change the model still holds the database or the unlock in progress.
         model.attach(this)
         model.prepareDeviceUnlock(uri)
+        val fileName = intent.getStringExtra(EXTRA_DISPLAY_NAME)
+        model.displayName = fileName
         ContextCompat.registerReceiver(this, screenOff, IntentFilter(Intent.ACTION_SCREEN_OFF), ContextCompat.RECEIVER_NOT_EXPORTED)
         listeningForScreenOff = true
-        val fileName = intent.getStringExtra(EXTRA_DISPLAY_NAME)
         setContent {
             KeeBerryTheme(settings.font) {
                 val prompt = model.prompt

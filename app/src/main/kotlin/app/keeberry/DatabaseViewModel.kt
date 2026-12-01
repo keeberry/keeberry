@@ -36,11 +36,8 @@ import app.keeberry.kdbx.KdbxKey
 import app.keeberry.kdbx.KdbxSaver
 import app.keeberry.kdbx.hexString
 import app.keeberry.kdbx.utf8
-import java.io.ByteArrayOutputStream
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
-import java.io.OutputStream
 import java.lang.ref.WeakReference
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
@@ -171,6 +168,9 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     private var host: WeakReference<ComponentActivity>? = null
 
     val isUnlocking: Boolean get() = unlockJob != null
+
+    /** The name the file picker gave the database, if it gave one. */
+    var displayName: String? = null
 
     /** Whether the form shows "Use master password", which only matters next to another credential. */
     val hasOtherCredential: Boolean get() = keyUri != null || useYubiKey
@@ -953,51 +953,50 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         browsing = browsing?.takeIf { changed.group(it) != null }
     }
 
-    /** Writes [bytes] over the file and reads it back. If that fails, puts [original] back. */
+    /**
+     * Writes [bytes] over the file and reads it back. If that fails, puts [original] back. Until the
+     * file is known to hold one or the other, a copy of [original] is kept in app storage, so a save
+     * the app doesn't live to finish, or whose original can't be put back, can still be recovered
+     * from the start screen. No copy, no save: the file is left alone if the copy can't be kept.
+     */
     private fun replaceFile(uri: Uri, bytes: ByteArray, original: ByteArray) {
+        val app = getApplication<Application>()
+        val backups = app.saveBackups()
+        val backup = try {
+            backups.keep(uri.toString(), nameOf(uri), original, bytes, System.currentTimeMillis())
+        } catch (_: IOException) {
+            throw SaveException(R.string.entry_save_backup_error)
+        }
         var touched = false
+        // Whether the file is known to hold the new bytes or the original. Anything else, an
+        // OutOfMemoryError included, leaves the copy for the start screen, which checks the file again.
+        var settled = false
         try {
-            writeFile(uri, bytes) { touched = true }
-            if (!readFile(uri).contentEquals(bytes)) throw IOException()
+            app.writeDocumentChecked(uri, bytes) { touched = true }
+            settled = true
         } catch (error: Exception) {
-            if (!touched) throw error
+            if (!touched) {
+                settled = true
+                throw error
+            }
             try {
-                writeFile(uri, original) {}
+                app.writeDocumentChecked(uri, original)
+                settled = true
             } catch (_: Exception) {
                 throw SaveException(R.string.entry_save_damaged_error)
             }
             throw error
+        } finally {
+            if (settled) backups.discard(backup) else backups.release(backup)
         }
     }
 
-    private fun writeFile(uri: Uri, bytes: ByteArray, onOpened: () -> Unit) {
-        val resolver = getApplication<Application>().contentResolver
-        // Not every provider supports truncating. The read back catches one that leaves old bytes.
-        val output: OutputStream = try {
-            resolver.openOutputStream(uri, "wt")
-        } catch (_: IllegalArgumentException) {
-            resolver.openOutputStream(uri, "w")
-        } catch (_: UnsupportedOperationException) {
-            resolver.openOutputStream(uri, "w")
-        } ?: throw FileNotFoundException()
-        onOpened()
-        output.use { it.write(bytes) }
-    }
+    /** What the database's file is called, for the start screen to name a backup of it by. */
+    private fun nameOf(uri: Uri): String = displayName?.takeIf(String::isNotBlank)
+        ?: RecentDatabases(getApplication()).list().firstOrNull { it.uri == uri }?.name?.takeIf(String::isNotBlank)
+        ?: uri.lastPathSegment.orEmpty()
 
-    private fun readFile(uri: Uri): ByteArray {
-        val input = getApplication<Application>().contentResolver.openInputStream(uri) ?: throw FileNotFoundException()
-        return input.use { source ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = source.read(buffer)
-                if (count < 0) break
-                output.write(buffer, 0, count)
-                if (output.size() > MAX_FILE_BYTES) throw KdbxException(KdbxFailure.LIMIT)
-            }
-            output.toByteArray()
-        }
-    }
+    private fun readFile(uri: Uri): ByteArray = getApplication<Application>().readDocument(uri)
 
     private fun finishSave(previous: Database, form: EntryEditor, result: Result<Saved>) {
         val saved = result.getOrNull()
@@ -1145,9 +1144,6 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
  * new one waits for a cancelled one to stop instead of allocating a second large KDF at once.
  */
 internal val kdfDispatcher = Dispatchers.IO.limitedParallelism(1)
-
-/** The reader's limit, so a save can read back any file that unlocked. */
-private const val MAX_FILE_BYTES = 256L * 1024 * 1024
 
 /**
  * Native Argon2 memory sits outside the Java heap, so its budget comes from device RAM: 1 GiB on

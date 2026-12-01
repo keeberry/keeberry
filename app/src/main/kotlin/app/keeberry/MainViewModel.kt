@@ -9,9 +9,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.core.net.toUri
 import app.keeberry.kdbx.KdbxHeader
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -36,6 +38,123 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         private set
     /** The file name of a database just created, until its confirmation is dismissed. */
     var created by mutableStateOf<String?>(null)
+
+    /** A save that was cut short, whose backup the start screen offers to recover the file from. */
+    class InterruptedSave(val backup: SaveBackups.Backup, val canRestore: Boolean) {
+        /** Whether the backup is being restored or copied. */
+        var busy by mutableStateOf(false)
+        var error by mutableStateOf<Int?>(null)
+    }
+
+    /** The interrupted save to ask about, one at a time, newest first. */
+    var interrupted by mutableStateOf<InterruptedSave?>(null)
+        private set
+    /** What recovering from an interrupted save did, until dismissed. */
+    var recovered by mutableStateOf<String?>(null)
+    private var checkingBackups = false
+    /** Backups the user chose to deal with later, which aren't asked about again while this screen lasts. */
+    private val postponed = mutableSetOf<String>()
+
+    /**
+     * Looks for backups of saves that never finished. A save that did finish, or never touched the
+     * file, leaves nothing to recover, so its backup is deleted without asking.
+     */
+    fun checkBackups() {
+        if (checkingBackups || interrupted != null) return
+        checkingBackups = true
+        val skip = postponed.toSet()
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) { findInterrupted(skip) }
+            checkingBackups = false
+            if (interrupted == null) interrupted = found
+        }
+    }
+
+    private fun findInterrupted(skip: Set<String>): InterruptedSave? {
+        val app = getApplication<Application>()
+        val backups = app.saveBackups()
+        for (backup in backups.pending()) {
+            if (backup.id in skip) continue
+            when (val outcome = backups.outcome(backup, app.documentHash(backup.uri.toUri()))) {
+                SaveBackups.Outcome.SAVED, SaveBackups.Outcome.UNCHANGED -> backups.discard(backup)
+                else -> return InterruptedSave(backup, canRestore = outcome == SaveBackups.Outcome.CHANGED)
+            }
+        }
+        return null
+    }
+
+    /** Writes the backup over the database's file, as it was before the save, and then deletes the backup. */
+    fun restoreBackup() {
+        val save = interrupted?.takeIf { it.canRestore } ?: return
+        recover(save, R.string.backup_restore_error, R.string.backup_restored) { backups, bytes ->
+            getApplication<Application>().writeDocumentChecked(save.backup.uri.toUri(), bytes)
+            backups.discard(save.backup)
+        }
+    }
+
+    /** Writes the backup to [target], a new document the user picked, and then deletes the backup. */
+    fun copyBackup(target: Uri) {
+        val save = interrupted ?: return
+        recover(save, R.string.backup_copy_error, R.string.backup_copied) { backups, bytes ->
+            val app = getApplication<Application>()
+            try {
+                app.writeDocumentChecked(target, bytes)
+            } catch (error: Exception) {
+                // The picker made the document, so a failed copy doesn't leave an empty file behind.
+                app.deleteDocument(target)
+                throw error
+            }
+            backups.discard(save.backup)
+        }
+    }
+
+    private fun recover(save: InterruptedSave, failed: Int, done: Int, write: (SaveBackups, ByteArray) -> Unit) {
+        if (save.busy) return
+        save.busy = true
+        save.error = null
+        viewModelScope.launch {
+            // Runs to the end, so leaving the screen can't leave a file half written.
+            val succeeded = withContext(NonCancellable + Dispatchers.IO) {
+                val backups = getApplication<Application>().saveBackups()
+                try {
+                    write(backups, backups.bytes(save.backup))
+                    true
+                } catch (_: Exception) {
+                    false
+                } catch (_: OutOfMemoryError) {
+                    false
+                }
+            }
+            save.busy = false
+            if (!succeeded) {
+                save.error = failed
+                return@launch
+            }
+            recovered = getApplication<Application>().getString(done, save.backup.name)
+            next(save)
+        }
+    }
+
+    /** Deletes the backup for good, leaving the file as it is. */
+    fun deleteBackup() {
+        val save = interrupted ?: return
+        if (save.busy) return
+        getApplication<Application>().saveBackups().discard(save.backup)
+        next(save)
+    }
+
+    /** Leaves the backup for later: it's asked about again next time KeeBerry starts. */
+    fun postponeBackup() {
+        val save = interrupted ?: return
+        if (save.busy) return
+        postponed.add(save.backup.id)
+        next(save)
+    }
+
+    private fun next(save: InterruptedSave) {
+        if (interrupted === save) interrupted = null
+        checkBackups()
+    }
 
     fun refreshRecents() {
         recentDatabases = recents.list()

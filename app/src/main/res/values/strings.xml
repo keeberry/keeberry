@@ -53,6 +53,22 @@
     <string name="recent_remove">Remove</string>
     <string name="recent_unavailable_message">Couldn’t open %1$s. It may have been moved, renamed or deleted, or its storage isn’t available right now.</string>
     <string name="recent_unavailable_remove">Remove from recent</string>
+    <string name="backup_title">A save didn’t finish</string>
+    <string name="backup_changed_message">KeeBerry was saving %1$s on %2$s when it stopped, and the file may be damaged. KeeBerry kept a copy of the database from just before that save, which opens with the same credentials. Changes in that save aren’t in the copy.</string>
+    <string name="backup_unreadable_message">KeeBerry was saving %1$s on %2$s when it stopped, and can’t read the file right now to check it. KeeBerry kept a copy of the database from just before that save, which opens with the same credentials. Changes in that save aren’t in the copy.</string>
+    <string name="backup_restore">Put the copy back</string>
+    <string name="backup_save_copy">Save the copy as…</string>
+    <string name="backup_delete">Delete the copy</string>
+    <string name="backup_later">Not now</string>
+    <string name="backup_working">Writing…</string>
+    <string name="backup_delete_title">Delete the copy?</string>
+    <string name="backup_delete_message">KeeBerry will delete its copy of %1$s from before the save, and leave the file as it is now. This can’t be undone.</string>
+    <string name="backup_delete_confirm">Delete</string>
+    <string name="backup_restored">%1$s is back as it was before the save.</string>
+    <string name="backup_copied">The copy of %1$s is saved. Open it with Open database, using the same credentials.</string>
+    <string name="backup_restore_error">Couldn’t put the copy back. Try again once the file can be written, or save the copy somewhere else.</string>
+    <string name="backup_copy_error">Couldn’t save the copy there. Try again, or choose another place.</string>
+    <string name="backup_copy_suffix">(before save)</string>
     <string name="cancel">Cancel</string>
     <string name="database_key_file_chosen">Key file: %1$s</string>
     <string name="database_show_password">Show password</string>
@@ -142,7 +158,8 @@
         <item quantity="other">A deleted group with %1$d entries. Restoring it puts it back in %2$s. Deleting it for good can’t be undone.</item>
     </plurals>
     <string name="recycle_bin_changed_error">The recycle bin was changed elsewhere. Lock the database and unlock it again to see what’s in it now.</string>
-    <string name="entry_save_damaged_error">Saving failed and the original file couldn’t be put back. Restore the database from a backup or your storage’s version history.</string>
+    <string name="entry_save_damaged_error">Saving failed and the original file couldn’t be put back. KeeBerry kept a copy of the database from before the save: go back to the start screen to recover it.</string>
+    <string name="entry_save_backup_error">KeeBerry couldn’t keep a copy of the database before saving, so the file was left as it was. Free up some space on this device and try again.</string>
     <string name="close_dialog">Close</string>
     <string name="more_options">More options</string>
     <string name="settings">Settings</string>

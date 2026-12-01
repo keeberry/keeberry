@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts.StartActivityFo
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.keeberry.ui.BackupActions
+import app.keeberry.ui.InterruptedSaveState
 import app.keeberry.ui.KeeBerryTheme
 import app.keeberry.ui.SettingsScreen
 import app.keeberry.ui.StartScreen
@@ -34,6 +36,13 @@ class MainActivity : ThemedActivity() {
         model.onCreated(name ?: data.data?.lastPathSegment.orEmpty())
     }
 
+    private val saveBackupCopy = registerForActivityResult(StartActivityForResult()) { result ->
+        if (result.resultCode != RESULT_OK) return@registerForActivityResult
+        val uri = result.data?.data ?: return@registerForActivityResult
+        if (uri.scheme == ContentResolver.SCHEME_CONTENT) model.copyBackup(uri)
+        else model.interrupted?.error = R.string.backup_copy_error
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         model = ViewModelProvider(this)[MainViewModel::class.java]
@@ -46,6 +55,8 @@ class MainActivity : ThemedActivity() {
                 LifecycleResumeEffect(Unit) {
                     settings.reload()
                     model.refreshRecents()
+                    // A save that the app didn't live to finish left a backup to recover the file from.
+                    model.checkBackups()
                     onPauseOrDispose {}
                 }
                 val request = model.openRequest
@@ -83,6 +94,10 @@ class MainActivity : ThemedActivity() {
                             model.created,
                             model.unavailable,
                             PendingOtp.label,
+                            model.interrupted?.let {
+                                InterruptedSaveState(it.backup.name, it.backup.time, it.canRestore, it.busy, it.error)
+                            },
+                            model.recovered,
                         ),
                         onOpenDatabase = ::pickDatabase,
                         onCreateDatabase = ::startCreating,
@@ -93,6 +108,13 @@ class MainActivity : ThemedActivity() {
                         onDismissCreated = { model.created = null },
                         onOpenSettings = { settings.showing = true },
                         onCancelOtp = PendingOtp::cancel,
+                        backupActions = BackupActions(
+                            onRestore = model::restoreBackup,
+                            onSaveCopy = ::chooseBackupCopy,
+                            onDelete = model::deleteBackup,
+                            onLater = model::postponeBackup,
+                            onRecoveredShown = { model.recovered = null },
+                        ),
                     )
                 }
             }
@@ -101,6 +123,24 @@ class MainActivity : ThemedActivity() {
 
     private fun startCreating() {
         createDatabase.launch(Intent(this, CreateDatabaseActivity::class.java))
+    }
+
+    /** Asks where to save the backup of a save that didn't finish, named after its database. */
+    private fun chooseBackupCopy() {
+        val save = model.interrupted ?: return
+        val name = save.backup.name.ifBlank { getString(R.string.app_name) }
+        val base = if (name.contains('.')) name.substringBeforeLast('.') else name
+        val extension = if (name.contains('.')) name.substringAfterLast('.') else "kdbx"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            // Octet-stream keeps the extension: providers add their own for known types only.
+            .setType("application/octet-stream")
+            .putExtra(Intent.EXTRA_TITLE, "$base ${getString(R.string.backup_copy_suffix)}.$extension")
+        try {
+            saveBackupCopy.launch(intent)
+        } catch (_: ActivityNotFoundException) {
+            save.error = R.string.file_picker_unavailable
+        }
     }
 
     private fun pickDatabase() {

@@ -32,7 +32,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import app.keeberry.ui.TestTags
 import java.io.File
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -53,6 +55,7 @@ class StartScreenTest {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
         AppSettings(context).theme = AppSettings.Theme.SYSTEM
         InstrumentationRegistry.getInstrumentation().runOnMainSync { PendingOtp.cancel() }
+        File(context.noBackupFilesDir, "save-backups").deleteRecursively()
     }
 
     @Test
@@ -251,4 +254,100 @@ class StartScreenTest {
 
     private fun hasStateDescription(value: String) =
         SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, value)
+
+    @Test
+    fun putsBackADatabaseWhoseSaveWasCutShort() {
+        val (file, original) = interruptedSave("password.kdbx")
+        // The save stopped partway through writing the file.
+        file.writeBytes(original.copyOf(original.size / 2))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitForInterruptedSave("Personal.kdbx")
+            compose.onNodeWithTag(TestTags.BACKUP_RESTORE).performClick()
+            val restored = context.getString(R.string.backup_restored, "Personal.kdbx")
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText(restored)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(context.getString(R.string.close_dialog)).performClick()
+            compose.onNodeWithText(restored).assertDoesNotExist()
+        }
+        assertArrayEquals(original, file.readBytes())
+        assertTrue(backupFiles().isEmpty())
+    }
+
+    @Test
+    fun forgetsTheBackupOfASaveThatFinished() {
+        val (file, _) = interruptedSave("password.kdbx")
+        // The new file was written in full; only deleting the backup didn't happen.
+        file.writeBytes(replacement)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            compose.waitUntil(10_000) { backupFiles().isEmpty() }
+            compose.onNodeWithText(context.getString(R.string.backup_title)).assertDoesNotExist()
+        }
+        assertArrayEquals(replacement, file.readBytes())
+    }
+
+    @Test
+    fun deletesTheBackupAfterConfirmingAndLeavesTheFile() {
+        val (file, original) = interruptedSave("password.kdbx")
+        val damaged = original.copyOf(10)
+        file.writeBytes(damaged)
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitForInterruptedSave("Personal.kdbx")
+            compose.onNodeWithTag(TestTags.BACKUP_DELETE).performClick()
+            compose.onNodeWithText(context.getString(R.string.backup_delete_title)).assertIsDisplayed()
+            compose.onNodeWithTag(TestTags.BACKUP_CONFIRM_DELETE).performClick()
+            compose.onNodeWithText(context.getString(R.string.backup_title)).assertDoesNotExist()
+            compose.waitUntil(10_000) { backupFiles().isEmpty() }
+        }
+        assertArrayEquals(damaged, file.readBytes())
+    }
+
+    @Test
+    fun keepsTheBackupForLater() {
+        val (file, original) = interruptedSave("password.kdbx")
+        file.writeBytes(original.copyOf(10))
+        ActivityScenario.launch(MainActivity::class.java).use {
+            waitForInterruptedSave("Personal.kdbx")
+            compose.onNodeWithTag(TestTags.BACKUP_LATER).performClick()
+            compose.onNodeWithText(context.getString(R.string.backup_title)).assertDoesNotExist()
+        }
+        assertEquals(1, context.saveBackups().pending().size)
+    }
+
+    @Test
+    fun offersOnlyACopyWhenTheFileCantBeRead() {
+        val (file, _) = interruptedSave("password.kdbx")
+        file.delete()
+        ActivityScenario.launch(MainActivity::class.java).use {
+            val message = context.getString(R.string.backup_unreadable_message, "Personal.kdbx", "")
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasText(message.substringBefore(" on "), substring = true)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag(TestTags.BACKUP_RESTORE).assertDoesNotExist()
+            compose.onNodeWithTag(TestTags.BACKUP_SAVE_COPY).assertIsDisplayed()
+        }
+    }
+
+    private val replacement = "the file the save wrote".toByteArray()
+
+    /**
+     * Leaves the backup a save of [fixture] would keep, as if the app had stopped during the save.
+     * Returns the fixture's file, still as it was, and its bytes.
+     */
+    private fun interruptedSave(fixture: String): Pair<File, ByteArray> {
+        val uri = Fixtures.uri(fixture)
+        val file = File(context.cacheDir, "fixtures/$fixture")
+        val original = file.readBytes()
+        val backups = context.saveBackups()
+        backups.release(backups.keep(uri.toString(), "Personal.kdbx", original, replacement, System.currentTimeMillis()))
+        return file to original
+    }
+
+    private fun waitForInterruptedSave(name: String) {
+        val time = context.saveBackups().pending().first().time
+        val formatted = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT)
+            .format(java.util.Date(time))
+        val message = context.getString(R.string.backup_changed_message, name, formatted)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(message)).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun backupFiles() = File(context.noBackupFilesDir, "save-backups").listFiles().orEmpty().toList()
 }

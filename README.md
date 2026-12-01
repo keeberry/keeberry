@@ -70,7 +70,9 @@ running Android 9 or later.
 - Biometric unlock keeps the master password encrypted with an Android Keystore key that only a
   strong biometric can use, and that's deleted when a new biometric is enrolled on the device
 - Android backups are turned off, so app data isn't copied to the cloud
-- Every save is read back to check it, and the original file is restored if anything went wrong
+- Every save is read back to check it, and the original file is restored if anything went wrong.
+  Until then KeeBerry keeps a copy of the file from before the save in its own storage, so if the
+  app is stopped or the device loses power mid-save, the start screen offers to put it back
 
 ## Building KeeBerry
 

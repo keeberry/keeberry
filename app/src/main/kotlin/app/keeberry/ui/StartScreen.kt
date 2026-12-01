@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import app.keeberry.R
 import app.keeberry.RecentDatabases
+import java.text.DateFormat
+import java.util.Date
 
 /** What the start screen shows, kept apart from where it comes from so tests and previews can supply it. */
 internal class StartState(
@@ -58,6 +60,31 @@ internal class StartState(
     val unavailable: RecentDatabases.Recent? = null,
     /** Names the one-time password from a link waiting for an entry, if there is one. */
     val pendingOtp: String? = null,
+    /** A save that didn't finish, whose backup can be recovered. */
+    val interrupted: InterruptedSaveState? = null,
+    /** What recovering a backup did, to confirm. */
+    val recovered: String? = null,
+)
+
+/**
+ * A save to the file [name] that started at [time] and didn't finish. [canRestore] is false when the
+ * file can't be read now, so putting the backup back can't be offered. [busy] while writing it.
+ */
+internal class InterruptedSaveState(
+    val name: String,
+    val time: Long,
+    val canRestore: Boolean,
+    val busy: Boolean = false,
+    val error: Int? = null,
+)
+
+/** What the start screen can do with a backup from a save that didn't finish. */
+internal class BackupActions(
+    val onRestore: () -> Unit = {},
+    val onSaveCopy: () -> Unit = {},
+    val onDelete: () -> Unit = {},
+    val onLater: () -> Unit = {},
+    val onRecoveredShown: () -> Unit = {},
 )
 
 @Composable
@@ -72,6 +99,7 @@ internal fun StartScreen(
     onDismissCreated: () -> Unit,
     onOpenSettings: () -> Unit,
     onCancelOtp: () -> Unit = {},
+    backupActions: BackupActions = BackupActions(),
 ) {
     var removing by remember { mutableStateOf<RecentDatabases.Recent?>(null) }
     Surface(Modifier.fillMaxSize()) {
@@ -181,6 +209,17 @@ internal fun StartScreen(
             },
         )
     }
+    state.interrupted?.let { InterruptedSaveDialog(it, backupActions) }
+    state.recovered?.let { text ->
+        AlertDialog(
+            onDismissRequest = backupActions.onRecoveredShown,
+            title = { Text(stringResource(R.string.backup_title)) },
+            text = { Text(text) },
+            confirmButton = {
+                TextButton(backupActions.onRecoveredShown, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.close_dialog)) }
+            },
+        )
+    }
     removing?.let { recent ->
         AlertDialog(
             onDismissRequest = { removing = null },
@@ -200,6 +239,84 @@ internal fun StartScreen(
             },
         )
     }
+}
+
+/**
+ * Offers what to do with the backup of a save that didn't finish: put it back over the file, save
+ * it elsewhere, delete it after a second confirmation, or decide later. Stays open while writing.
+ */
+@Composable
+private fun InterruptedSaveDialog(save: InterruptedSaveState, actions: BackupActions) {
+    var deleting by remember(save.name, save.time) { mutableStateOf(false) }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text(stringResource(R.string.backup_delete_title)) },
+            text = { Text(stringResource(R.string.backup_delete_message, save.name)) },
+            confirmButton = {
+                TextButton(
+                    {
+                        deleting = false
+                        actions.onDelete()
+                    },
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag(TestTags.BACKUP_CONFIRM_DELETE),
+                ) { Text(stringResource(R.string.backup_delete_confirm)) }
+            },
+            dismissButton = {
+                TextButton({ deleting = false }, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+        return
+    }
+    val time = remember(save.time) {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(save.time))
+    }
+    AlertDialog(
+        // Only an explicit choice closes it, so a stray tap doesn't put off recovering the file.
+        onDismissRequest = {},
+        title = { Text(stringResource(R.string.backup_title)) },
+        text = {
+            Column {
+                val message = if (save.canRestore) R.string.backup_changed_message else R.string.backup_unreadable_message
+                Text(stringResource(message, save.name, time))
+                save.error?.let {
+                    Text(stringResource(it), Modifier.padding(top = 12.dp), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        },
+        confirmButton = {
+            // Stacked, since four choices don't fit side by side.
+            Column(horizontalAlignment = Alignment.End) {
+                if (save.canRestore) {
+                    TextButton(
+                        actions.onRestore,
+                        enabled = !save.busy,
+                        shapes = ButtonDefaults.shapes(),
+                        modifier = Modifier.testTag(TestTags.BACKUP_RESTORE),
+                    ) { Text(stringResource(if (save.busy) R.string.backup_working else R.string.backup_restore)) }
+                }
+                TextButton(
+                    actions.onSaveCopy,
+                    enabled = !save.busy,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag(TestTags.BACKUP_SAVE_COPY),
+                ) { Text(stringResource(R.string.backup_save_copy)) }
+                TextButton(
+                    { deleting = true },
+                    enabled = !save.busy,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag(TestTags.BACKUP_DELETE),
+                ) { Text(stringResource(R.string.backup_delete)) }
+                TextButton(
+                    actions.onLater,
+                    enabled = !save.busy,
+                    shapes = ButtonDefaults.shapes(),
+                    modifier = Modifier.testTag(TestTags.BACKUP_LATER),
+                ) { Text(stringResource(R.string.backup_later)) }
+            }
+        },
+    )
 }
 
 @Composable
@@ -252,10 +369,11 @@ private fun StartPreview(
     message: Int? = null,
     created: String? = null,
     unavailable: RecentDatabases.Recent? = null,
+    interrupted: InterruptedSaveState? = null,
 ) {
     KeeBerryTheme {
         StartScreen(
-            StartState(recents, checking, message, created, unavailable),
+            StartState(recents, checking, message, created, unavailable, interrupted = interrupted),
             onOpenDatabase = {},
             onCreateDatabase = {},
             onRecent = {},
@@ -291,3 +409,8 @@ private fun StartUnavailablePreview() = StartPreview(recents = previewRecents, u
 @Preview(name = "Database created", showSystemUi = true)
 @Composable
 private fun StartCreatedPreview() = StartPreview(recents = previewRecents, created = "Personal.kdbx")
+
+@Preview(name = "Save didn't finish", showSystemUi = true)
+@Composable
+private fun StartInterruptedPreview() =
+    StartPreview(recents = previewRecents, interrupted = InterruptedSaveState("Personal.kdbx", 1_764_590_400_000L, canRestore = true))

@@ -58,6 +58,7 @@ class DatabaseScreenTest {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
         AppSettings(context).theme = AppSettings.Theme.SYSTEM
         InstrumentationRegistry.getInstrumentation().runOnMainSync { PendingOtp.cancel() }
+        File(context.noBackupFilesDir, "save-backups").deleteRecursively()
     }
 
     @Test
@@ -104,6 +105,8 @@ class DatabaseScreenTest {
             assertEquals("added-password", added.fields.single { it.name == "Password" }.text())
             assertEquals(3, database.entries.size)
         }
+        // The copy kept while the file was replaced is gone once the save is checked.
+        assertTrue(File(context.noBackupFilesDir, "save-backups").listFiles().orEmpty().isEmpty())
     }
 
     @Test
