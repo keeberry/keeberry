@@ -334,9 +334,20 @@ private class DatabaseXml(
         fun binned(chain: List<Group>) = bin != null && chain.any { bin.contentEquals(it.uuid) }
         fun pathOf(chain: List<Group>) = chain.map { it.name }.filter(String::isNotBlank).joinToString(" / ")
         val outside = allGroups.filterNot(::binned)
+        // A save finds a group or an entry by UUID, the first in document order with it, so only that
+        // one can be named. A later group with the same UUID shows as part of the first: its entries and
+        // groups are listed there. A later entry with the same UUID can't be changed on its own.
+        val seenGroups = HashSet<String>()
+        val repeatedGroups = allGroups.map { it.last() }.filter { group ->
+            group.uuid?.let { !seenGroups.add(it.hexString()) } == true
+        }.toSet()
+        val seenEntries = HashSet<String>()
         val live = mutableListOf<DatabaseEntry>()
         val inBin = mutableListOf<DatabaseEntry>()
-        entries.forEachIndexed { index, entry ->
+        entries.forEachIndexed { index, read ->
+            val id = read.uuid
+            val entry = if (id == null || seenEntries.add(id.hexString())) read
+            else DatabaseEntry(read.group, read.fields, null, read.groupUuid)
             val chain = entryGroups[index]
             // Deleted entries count toward the groups in the bin only, not toward the root group.
             chain.filter { !binned(chain) || binned(chain.subList(0, chain.indexOf(it) + 1)) }.forEach { it.entries++ }
@@ -353,12 +364,14 @@ private class DatabaseXml(
             // A group without a valid UUID can't be named in a save.
             val group = chain.last()
             val uuid = group.uuid ?: return@mapNotNull null
+            if (group in repeatedGroups) return@mapNotNull null
             DatabaseGroup(uuid, pathOf(chain), chain.size - 1, group.name, chain.getOrNull(chain.size - 2)?.uuid, group.entries)
         }
         // The bin's own subgroups, each the top of something deleted.
         val deletedGroups = if (bin == null) emptyList() else allGroups.mapNotNull { chain ->
             val group = chain.last()
             val uuid = group.uuid ?: return@mapNotNull null
+            if (group in repeatedGroups) return@mapNotNull null
             if (chain.size < 2 || !bin.contentEquals(chain[chain.size - 2].uuid)) return@mapNotNull null
             val previous = group.previous
             val target = previous?.let { id -> outside.firstOrNull { id.contentEquals(it.last().uuid) } } ?: allGroups.first()

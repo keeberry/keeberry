@@ -726,6 +726,18 @@ private fun PaddingValues.withoutBottom(): PaddingValues {
 /** How the navigator names an entry: its UUID, or its place for the rare entry without one. */
 private fun keyOf(entry: DatabaseEntry, position: Int): String = entry.key ?: "#$position"
 
+/**
+ * List keys for [names], which KeePass keeps unique within an entry but a file written elsewhere may
+ * repeat: a repeat gets its count added, since a list with two equal keys stops the app.
+ */
+internal fun uniqueKeys(names: List<String>): List<String> {
+    val seen = HashMap<String, Int>()
+    return names.map { name ->
+        val count = seen.merge(name, 1, Int::plus)!!
+        if (count == 1) "field:$name" else "field:$name#$count"
+    }
+}
+
 @Composable
 private fun Placeholder(text: Int, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -1088,10 +1100,13 @@ private fun EntryDetails(
     val otp = remember(entry) { Otp.fromFields { name -> entry.fields.firstOrNull { it.name == name }?.text() } }
     DisposableEffect(otp) { onDispose { otp?.clear() } }
     // Standard fields first in the order KeePass shows them, then custom fields as stored.
+    // The title is the bar's; another field named Title, which KeePass wouldn't keep, still shows.
     val fields = remember(entry, otp) {
-        entry.fields.filter { it.name != "Title" && (otp == null || !Otp.isOtpField(it.name)) }
+        val title = entry.fields.firstOrNull { it.name == "Title" }
+        entry.fields.filter { it !== title && (otp == null || !Otp.isOtpField(it.name)) }
             .sortedBy { field -> STANDARD_FIELDS.indexOf(field.name).let { if (it < 0) STANDARD_FIELDS.size else it } }
     }
+    val keys = remember(fields) { uniqueKeys(fields.map { it.name }) }
     val otpAt = fields.indexOfFirst { it.name == "Password" }.let { if (it < 0) 0 else it + 1 }
     val count = fields.size + if (otp != null) 1 else 0
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
@@ -1140,8 +1155,7 @@ private fun EntryDetails(
             contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = padding.calculateBottomPadding() + 16.dp),
             verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
         ) {
-            // KeePass keeps field names unique within an entry.
-            itemsIndexed(fields.take(otpAt), key = { _, field -> field.name }) { index, field ->
+            itemsIndexed(fields.take(otpAt), key = { index, _ -> keys[index] }) { index, field ->
                 FieldItem(field, ListItemDefaults.segmentedShapes(index, count))
             }
             if (otp != null) {
@@ -1149,7 +1163,7 @@ private fun EntryDetails(
                     OtpItem(otp, ListItemDefaults.segmentedShapes(otpAt, count), onNextOtp, changing, changeError.takeIf { onNextOtp != null })
                 }
             }
-            itemsIndexed(fields.drop(otpAt), key = { _, field -> field.name }) { index, field ->
+            itemsIndexed(fields.drop(otpAt), key = { index, _ -> keys[otpAt + index] }) { index, field ->
                 val at = otpAt + index + if (otp != null) 1 else 0
                 FieldItem(field, ListItemDefaults.segmentedShapes(at, count))
             }

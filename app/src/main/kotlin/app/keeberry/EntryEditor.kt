@@ -56,8 +56,14 @@ internal class EntryEditor(
     val password = TextFieldState(text("Password"))
     val url = TextFieldState(text("URL"))
     val notes = TextFieldState(text("Notes"))
+    /**
+     * The fields besides the standard ones, as stored. A standard field stored twice, which KeePass
+     * wouldn't write, keeps its later copies here: the form flags their names, so they're renamed or
+     * removed rather than dropped without a word when the entry is saved.
+     */
     val custom = mutableStateListOf<CustomField>().apply {
-        original?.fields?.filter { it.name !in STANDARD }?.forEach {
+        val standard = STANDARD.mapNotNull { name -> original?.fields?.firstOrNull { it.name == name } }
+        original?.fields?.filter { field -> standard.none { it === field } }?.forEach {
             add(CustomField(it.name, it.text(), it.protected, otp = Otp.isOtpField(it.name)))
         }
     }

@@ -12,6 +12,7 @@ import org.bouncycastle.crypto.params.KeyParameter
 import org.bouncycastle.crypto.params.ParametersWithIV
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -167,6 +168,35 @@ class KdbxReaderTest {
                 database.binned.associate { it.title to it.group },
             )
             assertEquals(listOf("Root", "Root / Work"), database.groups.map { it.path })
+        }
+    }
+
+    @Test
+    fun aRepeatedUuidNamesOnlyTheFirstGroupOrEntryWithIt() {
+        fun uuid(id: Int) = Base64.getEncoder().encodeToString(ByteArray(16) { id.toByte() })
+        fun entry(id: Int, title: String) =
+            "<Entry><UUID>${uuid(id)}</UUID><String><Key>Title</Key><Value>$title</Value></String></Entry>"
+        val xml = "<KeePassFile><Meta><RecycleBinUUID>${uuid(9)}</RecycleBinUUID></Meta><Root>" +
+            "<Group><UUID>${uuid(1)}</UUID><Name>Root</Name>" +
+            "<Group><UUID>${uuid(2)}</UUID><Name>Work</Name>" + entry(5, "First") + "</Group>" +
+            "<Group><UUID>${uuid(2)}</UUID><Name>Work again</Name>" + entry(5, "Second") +
+            "<Group><UUID>${uuid(3)}</UUID><Name>Inner</Name></Group></Group>" +
+            "<Group><UUID>${uuid(9)}</UUID><Name>Recycle Bin</Name>" +
+            "<Group><UUID>${uuid(4)}</UUID><Name>Old</Name></Group>" +
+            "<Group><UUID>${uuid(4)}</UUID><Name>Old again</Name></Group>" +
+            entry(6, "Binned") + entry(6, "Binned again") + "</Group>" +
+            "</Group></Root></KeePassFile>"
+        readDatabaseXml(xml.byteInputStream(), null, null).use { database ->
+            // The later group shows as part of the first, with what's in it.
+            assertEquals(listOf("Root", "Root / Work", "Root / Work again / Inner"), database.groups.map { it.path })
+            val work = database.groups[1]
+            assertEquals(listOf("Inner"), database.subgroups(work).map { it.name })
+            assertEquals(listOf("First", "Second"), database.entriesIn(work).map { database.entries[it].title })
+            // The later entry is listed, but a save would change the first, so it can't be changed.
+            assertArrayEquals(ByteArray(16) { 5 }, database.entries[0].uuid)
+            assertNull(database.entries[1].uuid)
+            assertEquals(listOf("Old"), database.binnedGroups.map { it.name })
+            assertEquals(listOf(true, false), database.binned.map { it.uuid != null })
         }
     }
 

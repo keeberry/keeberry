@@ -31,6 +31,8 @@ import app.keeberry.kdbx.KdbxException
 import app.keeberry.kdbx.KdbxFailure
 import app.keeberry.kdbx.KdbxHeader
 import app.keeberry.kdbx.KdbxReader
+import app.keeberry.kdbx.KdbxSaver
+import app.keeberry.kdbx.XmlNode
 import app.keeberry.kdbx.NativeArgon2
 import app.keeberry.ui.TestTags
 import java.io.File
@@ -655,6 +657,53 @@ class DatabaseScreenTest {
     }
 
     @Test
+    fun showsFieldsGroupsAndEntriesStoredTwiceUnderOneName() = withDatabase(edit = { root ->
+        val top = root.child("Root")!!.child("Group")!!
+        fun title(entry: XmlNode) = entry.childrenNamed("String").first { it.child("Key")?.text == "Title" }.child("Value")!!
+        fun string(entry: XmlNode, key: String, value: String) = entry.add("String").apply {
+            add("Key", key)
+            add("Value", value)
+        }
+        val sample = top.childrenNamed("Entry").first { title(it).text == "Sample entry" }
+        string(sample, "Note", "first note")
+        string(sample, "Note", "second note")
+        string(sample, "UserName", "another-user")
+        // A copy of the second entry, UUID and all, with its own user name.
+        val second = top.childrenNamed("Entry").first { title(it).text == "Second entry" }
+        top.children.add(second.deepCopy().also { copy ->
+            title(copy).text = "Copied entry"
+            string(copy, "UserName", "copied-user")
+        })
+        repeat(2) { index ->
+            top.add("Group").apply {
+                add("UUID", java.util.Base64.getEncoder().encodeToString(ByteArray(16) { 7 }))
+                add("Name", if (index == 0) "Banking" else "Banking again")
+            }
+        }
+    }) {
+        unlock()
+        compose.onNodeWithTag(TestTags.groupRow("Banking")).assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.groupRow("Banking again")).assertDoesNotExist()
+        compose.onNodeWithText("Sample entry").performClick()
+        for (value in listOf("first note", "second note", "another-user")) {
+            compose.onNodeWithText(value).performScrollTo().assertIsDisplayed()
+        }
+        Espresso.pressBack()
+        // The copy opens itself, not the entry whose UUID it shares.
+        compose.onNodeWithText("Copied entry").performScrollTo().performClick()
+        compose.onNodeWithText("copied-user").performScrollTo().assertIsDisplayed()
+        compose.onAllNodes(hasTestTag(TestTags.EDIT_ENTRY)).assertCountEquals(0)
+        Espresso.pressBack()
+
+        // Editing keeps the second user name as a field to rename or remove, rather than dropping it.
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        compose.onNodeWithText("another-user").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        compose.onNodeWithText(context.getString(R.string.entry_field_name_taken)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun aKeyFilePickerLeftOpenLocksTheDatabase() = withDatabase { scenario ->
         DatabaseActivity.pickerAllowanceMs = 1_000
         unlock()
@@ -775,10 +824,23 @@ class DatabaseScreenTest {
         KdbxReader(NativeArgon2(1L shl 30)).open(it, password.toCharArray())
     }
 
-    private fun withDatabase(fixture: String = "modern-argon2id.kdbx", test: (ActivityScenario<DatabaseActivity>) -> Unit) {
+    /** Opens [fixture], changed first by [edit] when given, as another app could have written it. */
+    private fun withDatabase(
+        fixture: String = "modern-argon2id.kdbx",
+        edit: ((XmlNode) -> Unit)? = null,
+        test: (ActivityScenario<DatabaseActivity>) -> Unit,
+    ) {
         this.fixture = fixture
+        val uri = Fixtures.uri(fixture)
+        if (edit != null) {
+            val file = File(context.cacheDir, "fixtures/$fixture")
+            val original = file.readBytes()
+            savedFile().use { database ->
+                file.writeBytes(KdbxSaver().edit(original, database.key!!) { document -> edit(document.root) })
+            }
+        }
         val intent = Intent(context, DatabaseActivity::class.java)
-            .setData(Fixtures.uri(fixture))
+            .setData(uri)
             .putExtra(DatabaseActivity.EXTRA_DISPLAY_NAME, fixture)
         ActivityScenario.launch<DatabaseActivity>(intent).use(test)
     }
