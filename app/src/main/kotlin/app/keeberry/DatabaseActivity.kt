@@ -17,6 +17,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult
+import androidx.annotation.VisibleForTesting
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.ContextCompat
@@ -37,7 +38,7 @@ class DatabaseActivity : ThemedActivity() {
     /** Dismisses the biometric prompt on screen, which leaving the app does. */
     private var promptSignal: CancellationSignal? = null
     private val main = Handler(Looper.getMainLooper())
-    private val lockLater = Runnable(::lockAndFinish)
+    private val lockLater = Runnable(::expire)
     /** When, in [SystemClock.elapsedRealtime], a database left open in the background locks. */
     private var lockAt: Long? = null
     private var listeningForScreenOff = false
@@ -45,6 +46,8 @@ class DatabaseActivity : ThemedActivity() {
     /** Turning the screen off locks an open database, whatever the lock timeout. */
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            // On this screen stopping clears the password anyway, but not while a key file picker is open.
+            model.password.clearText()
             if (model.database != null || model.isUnlocking) lockAndFinish()
         }
     }
@@ -245,17 +248,21 @@ class DatabaseActivity : ThemedActivity() {
         val deadline = lockAt
         lockAt = null
         // The timer stops while the device sleeps, so a deadline that passed meanwhile locks now.
-        if (deadline != null && SystemClock.elapsedRealtime() >= deadline) lockAndFinish()
+        if (deadline != null && SystemClock.elapsedRealtime() >= deadline) expire()
     }
 
     override fun onStop() {
         // A configuration change recreates this screen around the same model, so only leaving
         // the app clears the password and locks the database. A key file picker the user opened
-        // keeps both, so the forms still hold what was typed when it returns. A biometric prompt,
-        // which sits over this screen without stopping it, is dismissed.
-        if (!isChangingConfigurations && !pickingKey) {
-            promptSignal?.cancel()
-            leave()
+        // keeps both for a while, so the forms still hold what was typed when it returns. A biometric
+        // prompt, which sits over this screen without stopping it, is dismissed.
+        if (!isChangingConfigurations) {
+            if (pickingKey) {
+                leavePicking()
+            } else {
+                promptSignal?.cancel()
+                leave()
+            }
         }
         super.onStop()
     }
@@ -275,9 +282,30 @@ class DatabaseActivity : ThemedActivity() {
         if (model.database == null && !model.isUnlocking) return
         val timeout = AppSettings(this).lockTimeout
         if (timeout == 0 || model.database == null) return lockAndFinish()
-        lockAt = SystemClock.elapsedRealtime() + timeout * 1000L
+        expireIn(timeout * 1000L)
+    }
+
+    /**
+     * Leaving for a key file picker. The picker is in KeeBerry's task, and the user can go on from it to
+     * other apps without this screen hearing of it, so the password and the database are kept only for
+     * the lock timeout, or for [pickerAllowanceMs] if that's longer, to give time to find the file.
+     */
+    private fun leavePicking() {
+        expireIn(maxOf(AppSettings(this).lockTimeout * 1000L, pickerAllowanceMs))
+    }
+
+    private fun expireIn(delay: Long) {
+        lockAt = SystemClock.elapsedRealtime() + delay
         main.removeCallbacks(lockLater)
-        main.postDelayed(lockLater, timeout * 1000L)
+        main.postDelayed(lockLater, delay)
+    }
+
+    /** The time away ran out: locks the database, or clears the typed password if none is open. */
+    private fun expire() {
+        if (model.database != null || model.isUnlocking) return lockAndFinish()
+        main.removeCallbacks(lockLater)
+        lockAt = null
+        model.password.clearText()
     }
 
     private fun lockAndFinish() {
@@ -290,5 +318,9 @@ class DatabaseActivity : ThemedActivity() {
 
     companion object {
         const val EXTRA_DISPLAY_NAME = "app.keeberry.database.display_name"
+
+        /** How long a key file picker may stay open before what it keeps is cleared. Tests shorten it. */
+        @VisibleForTesting
+        internal var pickerAllowanceMs = 3 * 60_000L
     }
 }

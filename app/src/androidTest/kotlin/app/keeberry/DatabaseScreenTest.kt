@@ -63,6 +63,7 @@ class DatabaseScreenTest {
             PendingOtp.cancel()
             DatabaseClipboard.cancelClear(context)
         }
+        DatabaseActivity.pickerAllowanceMs = 3 * 60_000L
         File(context.noBackupFilesDir, "save-backups").deleteRecursively()
     }
 
@@ -651,6 +652,60 @@ class DatabaseScreenTest {
         compose.onNodeWithTag(TestTags.CONFIRM_DELETE).performClick()
         compose.waitUntil(15_000) { compose.onAllNodes(hasText("Sample entry")).fetchSemanticsNodes().isEmpty() }
         savedFile("changed").use { assertEquals(listOf("Second entry"), it.entries.map { entry -> entry.title }) }
+    }
+
+    @Test
+    fun aKeyFilePickerLeftOpenLocksTheDatabase() = withDatabase { scenario ->
+        DatabaseActivity.pickerAllowanceMs = 1_000
+        unlock()
+        compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
+        compose.onNodeWithTag(TestTags.CHANGE_MASTER_KEY).performClick()
+        compose.onNodeWithTag(TestTags.NEW_PASSWORD).performTextInput("changed")
+        Espresso.closeSoftKeyboard()
+        compose.onNodeWithTag(TestTags.PICK_KEY_FILE).performScrollTo().performClick()
+        // The user may have gone on from the picker to another app, which this screen can't tell.
+        waitForState(scenario, Lifecycle.State.DESTROYED)
+        pressBackOutsideTheApp()
+    }
+
+    @Test
+    fun aKeyFilePickerLeftOpenClearsTheTypedPassword() = withDatabase { scenario ->
+        DatabaseActivity.pickerAllowanceMs = 1_000
+        compose.onNodeWithTag(TestTags.PASSWORD).performTextInput("fixture-only")
+        Espresso.closeSoftKeyboard()
+        compose.onNodeWithTag(TestTags.PICK_KEY_FILE).performClick()
+        waitForState(scenario, Lifecycle.State.CREATED)
+        Thread.sleep(2_000)
+        pressBackOutsideTheApp()
+        waitForState(scenario, Lifecycle.State.RESUMED)
+        // The password field hides its text, so unlocking shows that it was cleared.
+        compose.onNodeWithTag(TestTags.UNLOCK).performClickWhenSettled(compose)
+        waitForText(context.getString(R.string.database_credentials_error))
+    }
+
+    @Test
+    fun comingBackFromAKeyFilePickerKeepsWhatWasTyped() = withDatabase { scenario ->
+        compose.onNodeWithTag(TestTags.PASSWORD).performTextInput("fixture-only")
+        Espresso.closeSoftKeyboard()
+        compose.onNodeWithTag(TestTags.PICK_KEY_FILE).performClick()
+        waitForState(scenario, Lifecycle.State.CREATED)
+        pressBackOutsideTheApp()
+        waitForState(scenario, Lifecycle.State.RESUMED)
+        compose.onNodeWithTag(TestTags.UNLOCK).performClickWhenSettled(compose)
+        waitForText("Sample entry")
+    }
+
+    private fun waitForState(scenario: ActivityScenario<DatabaseActivity>, state: Lifecycle.State, timeout: Long = 15_000) {
+        val end = System.currentTimeMillis() + timeout
+        while (scenario.state != state) {
+            check(System.currentTimeMillis() < end) { "Still ${scenario.state}, expected $state" }
+            Thread.sleep(100)
+        }
+    }
+
+    /** Back in the system's file picker, which Espresso can't reach. */
+    private fun pressBackOutsideTheApp() {
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").close()
     }
 
     @Test
