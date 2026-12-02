@@ -1,0 +1,83 @@
+package app.keeberry.autofill
+
+/**
+ * What a form belongs to: a website, named by its domain, or an app, named by its package. Entries
+ * are suggested for it by the addresses they hold, in the fields KeePass apps use:
+ *
+ * - URL, and KeePassXC's and Keepass2Android's KP2A_URL, KP2A_URL_1 and so on, for websites. An
+ *   entry for example.com is suggested on example.com and on its subdomains, such as login.example.com.
+ * - KeePassDX's AndroidApp, AndroidApp_1 and so on, and Keepass2Android's androidapp:// links in
+ *   those URL fields, for apps.
+ */
+internal sealed interface AutofillTarget {
+    /** How the target is named to the user. */
+    val label: String
+
+    class Web(domain: String) : AutofillTarget {
+        val domain: String = normalHost(domain)
+        override val label: String get() = domain
+    }
+
+    class App(val packageName: String) : AutofillTarget {
+        override val label: String get() = packageName
+    }
+
+    /** Whether the entry with [fields], as name and value, holds an address for this target. */
+    fun matches(fields: List<Pair<String, String>>): Boolean = when (this) {
+        is Web -> domain.isNotEmpty() && fields.any { (name, value) ->
+            // A subdomain matches only a host with a dot in it, so an address like "com" can't match every site.
+            isUrlField(name) && hostOf(value)?.let { host -> host == domain || (host.contains('.') && domain.endsWith(".$host")) } == true
+        }
+        is App -> fields.any { (name, value) ->
+            val address = value.trim()
+            (isAppField(name) && address == packageName) ||
+                (isUrlField(name) && address.equals("$ANDROID_APP_SCHEME$packageName", ignoreCase = true))
+        }
+    }
+
+    /**
+     * The field that makes the entry with [fields] match this target from now on: the URL itself if
+     * it's blank, or the next free name after the ones other KeePass apps use, so they read it too.
+     */
+    fun link(fields: List<Pair<String, String>>): Pair<String, String> {
+        val names = fields.map { it.first }.toSet()
+        fun free(base: String) = generateSequence(0) { it + 1 }.map { if (it == 0) base else "${base}_$it" }.first { it !in names }
+        return when (this) {
+            is Web -> {
+                val url = "https://$domain"
+                if (fields.none { (name, value) -> name == URL && value.isNotBlank() }) URL to url else free(KP2A_URL) to url
+            }
+            is App -> free(ANDROID_APP) to packageName
+        }
+    }
+
+    companion object {
+        const val URL = "URL"
+        const val KP2A_URL = "KP2A_URL"
+        const val ANDROID_APP = "AndroidApp"
+        private const val ANDROID_APP_SCHEME = "androidapp://"
+        private val NUMBERED_URL = Regex("""(URL|KP2A_URL)(_\d+)?""")
+        private val NUMBERED_APP = Regex("""AndroidApp(_\d+)?""")
+
+        private fun isUrlField(name: String) = NUMBERED_URL.matches(name)
+
+        private fun isAppField(name: String) = NUMBERED_APP.matches(name)
+
+        /**
+         * The host an entry's address names, as [normalHost] gives it, or null for an app link or text
+         * that isn't an address. A bare "example.com/login" counts as a web address, and so does a
+         * local name such as "nas" or "localhost".
+         */
+        fun hostOf(address: String): String? {
+            val trimmed = address.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith(ANDROID_APP_SCHEME, ignoreCase = true)) return null
+            val rest = trimmed.substringAfter("://", trimmed)
+            val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }.substringAfterLast('@')
+            val host = if (authority.startsWith('[')) authority.substringBefore(']') + "]" else authority.substringBefore(':')
+            return normalHost(host).takeIf { it.startsWith('[') || (it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '.' || c == '-' }) }
+        }
+
+        /** A host in lowercase, without a trailing dot or a leading "www.", which addresses often add or leave out. */
+        fun normalHost(host: String): String = host.trim().lowercase().trimEnd('.').removePrefix("www.")
+    }
+}

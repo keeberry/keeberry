@@ -162,7 +162,9 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     private var databaseUri: Uri? = null
     private var saveJob: Job? = null
     private var attempt: Attempt? = null
-    private var enrollment: Enrollment? = null
+    private var enrollment by mutableStateOf<Enrollment?>(null)
+    /** Whether biometric unlock is waiting to be turned on with the credentials of the unlock that just ended. */
+    val enablingDeviceUnlock: Boolean get() = enrollment != null
     private var deviceUnlockPrepared = false
     /** The screen showing now, which a YubiKey asked for after a biometric prompt listens on. */
     private var host: WeakReference<ComponentActivity>? = null
@@ -496,6 +498,22 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         } + if (entry.fields.none { it.name == name }) listOf(EntryField(name, utf8(next), false)) else emptyList()
         changeFile(R.string.entry_save_missing_error, { current, key -> save(current, key, uuid, fields).bytes }) { reopened ->
             reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.fields?.any { it.name == name && it.text() == next } == true
+        }
+    }
+
+    /**
+     * Sets the visible field [name] of the entry at [position] to [value], adding it if the entry has
+     * none, and saves the entry the way an edit does, its earlier version kept in its history. [done]
+     * is told whether it was saved.
+     */
+    fun setField(position: Int, name: String, value: String, done: (Boolean) -> Unit) {
+        val entry = database?.entries?.getOrNull(position)
+        val uuid = entry?.uuid ?: return done(false)
+        val fields = entry.fields.map { field ->
+            EntryField(field.name, if (field.name == name) utf8(value) else utf8(field.text()), field.protected && field.name != name)
+        } + if (entry.fields.none { it.name == name }) listOf(EntryField(name, utf8(value), false)) else emptyList()
+        changeFile(R.string.entry_save_missing_error, { current, key -> save(current, key, uuid, fields).bytes }, done) { reopened ->
+            reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.fields?.any { it.name == name && it.text() == value } == true
         }
     }
 
@@ -893,12 +911,17 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     private fun changeFile(
         missing: Int,
         change: KdbxSaver.(ByteArray, KdbxKey) -> ByteArray,
+        /** Told whether the file was changed, once the change ends or if it can't start. */
+        done: (Boolean) -> Unit = {},
         changed: (Database) -> Boolean,
     ) {
-        val database = database ?: return
-        val uri = databaseUri ?: return
-        if (!canEdit || editor != null || saveJob != null) return
-        val key = database.key?.copy() ?: return
+        val database = database
+        val uri = databaseUri
+        val key = database?.key?.copy()
+        if (database == null || uri == null || key == null || !canEdit || editor != null || saveJob != null) {
+            key?.close()
+            return done(false)
+        }
         changing = true
         changeError = null
         saveJob = viewModelScope.launch {
@@ -911,6 +934,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
             }
             saveJob = null
             finishChange(database, result, missing)
+            done(result.isSuccess)
         }
     }
 

@@ -290,4 +290,20 @@
     <string name="create_database_memory_error">Not enough free memory to create a database right now. Close other apps and try again.</string>
     <string name="create_database_done_title">Database created</string>
     <string name="create_database_done_message">%1$s is ready. Open it from Recent databases to add your first entries.</string>
+    <string name="autofill_offer">Fill with KeeBerry</string>
+    <string name="autofill_for">For %1$s</string>
+    <string name="autofill_choose_database">Choose a database</string>
+    <string name="autofill_no_databases">Open a database in KeeBerry first, then come back to fill in this form.</string>
+    <string name="autofill_choose_entry">Choose an entry</string>
+    <string name="autofill_suggested">Suggested</string>
+    <string name="autofill_all_entries">All entries</string>
+    <string name="autofill_remember_title">Remember for %1$s?</string>
+    <string name="autofill_remember_message">KeeBerry can add %1$s to %2$s, so it’s suggested there next time.</string>
+    <string name="autofill_remembering">Saving %1$s to %2$s…</string>
+    <string name="autofill_remember">Fill and remember</string>
+    <string name="autofill_just_fill">Just fill</string>
+    <string name="settings_autofill">Autofill</string>
+    <string name="autofill_service">Fill in passwords</string>
+    <string name="autofill_service_on">On. KeeBerry is offered on login forms in other apps and websites.</string>
+    <string name="autofill_service_off">Off. Turn it on to choose KeeBerry as Android’s autofill service.</string>
 </resources>

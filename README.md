@@ -55,6 +55,13 @@ running Android 9 or later.
   master password
 - Moves deleted entries and groups to the recycle bin, where you can restore them or delete them for good
 - Remembers up to 10 recently opened databases for quick access; you choose how many in Settings
+- Fills in usernames and passwords in other apps and websites as Android's autofill service, which
+  you turn on in Settings. Choosing "Fill with KeeBerry" on a login form unlocks one of your recent
+  databases and suggests the entries for that website or app, filling right away when there's only
+  one. Websites are matched by the entry's URL and the extra URLs KeePassXC adds, and apps by the
+  app links KeePassDX and Keepass2Android add. When you pick another entry, KeeBerry can add the
+  website or app to it, in the same fields, so it's suggested next time. In Chrome, also choose
+  "Autofill using another service" in Chrome's Settings > Autofill services
 - Adaptive layout for phones, foldables and tablets, with light and dark themes that follow the system or your choice in Settings
 
 ### Security
@@ -67,6 +74,8 @@ running Android 9 or later.
 - Screenshots and the recent-apps preview are blocked while a database is open
 - An open database locks when you leave the app, or after a delay you choose in Settings, and
   always when the screen turns off
+- Autofill opens the database only while you choose an entry, and locks it again as soon as the form
+  is filled, or when you leave or the screen turns off
 - Biometric unlock keeps the master password encrypted with an Android Keystore key that only a
   strong biometric can use, and that's deleted when a new biometric is enrolled on the device
 - Android backups are turned off, so app data isn't copied to the cloud

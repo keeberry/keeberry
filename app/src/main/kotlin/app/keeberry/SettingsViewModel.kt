@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
+import app.keeberry.autofill.AutofillSetup
 import app.keeberry.ui.SettingsState
 
 /**
@@ -28,8 +29,11 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
         private set
     var deviceUnlockCount by mutableStateOf(deviceUnlock.count())
         private set
+    /** Whether KeeBerry is Android's autofill service, or null on a device without autofill. */
+    var autofill by mutableStateOf(AutofillSetup.enabled(application))
+        private set
 
-    val state get() = SettingsState(theme, font, recentLimit, lockTimeout, deviceUnlockCount)
+    val state get() = SettingsState(theme, font, recentLimit, lockTimeout, deviceUnlockCount, autofill)
 
     /** Picks up changes made from another screen's settings, such as an open database's. */
     fun reload() {
@@ -38,6 +42,13 @@ internal class SettingsViewModel(application: Application) : AndroidViewModel(ap
         recentLimit = settings.recentLimit
         lockTimeout = settings.lockTimeout
         deviceUnlockCount = deviceUnlock.count()
+        autofill = AutofillSetup.enabled(getApplication())
+    }
+
+    /** Stops KeeBerry being the autofill service. Turning it on goes through Android's own screen. */
+    fun disableAutofill() {
+        AutofillSetup.disable(getApplication())
+        autofill = AutofillSetup.enabled(getApplication())
     }
 
     fun changeFont(font: AppSettings.Font) {

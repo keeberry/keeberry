@@ -232,6 +232,7 @@ internal fun DatabaseScreen(
             settings != null -> SettingsScreen(
                 settings, settingsActions.onClose, settingsActions.onThemeChange, settingsActions.onFontChange,
                 settingsActions.onRecentLimitChange, settingsActions.onLockTimeoutChange, settingsActions.onForgetDeviceUnlock,
+                settingsActions.onAutofillChange,
             )
             keyChange != null -> ChangeMasterKeyScreen(keyChange, keyActions)
             editor != null -> EntryEditorScreen(editor, onSave = onSaveEntry, onDiscard = onDiscardEntry)
@@ -269,9 +270,41 @@ internal fun DatabaseScreen(
         }
         return
     }
+    UnlockScreen(
+        fileName, unlock, onBack, onUnlock, onCancelUnlock, onPickKeyFile, onRemoveKeyFile, onUsePasswordChange, onUseYubiKeyChange,
+        onRememberDeviceChange, onDeviceUnlock,
+    )
+}
+
+/** The unlock form under its app bar, with [subtitle] under the title when given. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun UnlockScreen(
+    fileName: String?,
+    unlock: UnlockState,
+    onBack: () -> Unit,
+    onUnlock: () -> Unit,
+    onCancelUnlock: () -> Unit,
+    onPickKeyFile: () -> Unit,
+    onRemoveKeyFile: () -> Unit,
+    onUsePasswordChange: (Boolean) -> Unit,
+    onUseYubiKeyChange: (Boolean) -> Unit,
+    onRememberDeviceChange: (Boolean) -> Unit,
+    onDeviceUnlock: () -> Unit,
+    subtitle: String? = null,
+) {
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text(stringResource(R.string.unlock_database)) }, navigationIcon = { BackButton(onBack) })
+            val title = @Composable { Text(stringResource(R.string.unlock_database)) }
+            val back = @Composable { BackButton(onBack) }
+            if (subtitle == null) TopAppBar(title = title, navigationIcon = back)
+            else {
+                TopAppBar(
+                    title = title,
+                    subtitle = { Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    navigationIcon = back,
+                )
+            }
         },
     ) { padding ->
         UnlockForm(
@@ -345,6 +378,7 @@ internal class SettingsActions(
     val onRecentLimitChange: (Int) -> Unit = {},
     val onLockTimeoutChange: (Int) -> Unit = {},
     val onForgetDeviceUnlock: () -> Unit = {},
+    val onAutofillChange: (Boolean) -> Unit = {},
 )
 
 /** What the change-master-key form can ask for. */
@@ -739,7 +773,7 @@ internal fun uniqueKeys(names: List<String>): List<String> {
 }
 
 @Composable
-private fun Placeholder(text: Int, modifier: Modifier = Modifier) {
+internal fun Placeholder(text: Int, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Text(
             stringResource(text),
@@ -1284,7 +1318,7 @@ private fun displayValue(field: DatabaseField): String {
 }
 
 @Composable
-private fun titleOf(entry: DatabaseEntry): String =
+internal fun titleOf(entry: DatabaseEntry): String =
     entry.title.take(256).ifBlank { stringResource(R.string.database_untitled_entry) }
 
 @Composable
@@ -1297,7 +1331,7 @@ private fun labelOf(name: String): String = when (name) {
 }
 
 /** What a search matches: the title, group and visible standard fields, never protected ones. */
-private fun searchTextOf(entry: DatabaseEntry): String = buildString {
+internal fun searchTextOf(entry: DatabaseEntry): String = buildString {
     append(entry.title).append('\n').append(entry.group)
     for (field in entry.fields) {
         if (!field.sensitive && field.name in SEARCHED_FIELDS) append('\n').append(field.text().take(4096))

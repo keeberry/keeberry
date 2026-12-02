@@ -185,6 +185,11 @@ internal object TestTags {
     const val DARK_THEME_PAGE = "dark_theme_page"
     const val FONT = "font_item"
     const val FONT_PAGE = "font_page"
+    const val AUTOFILL_SERVICE = "autofill_service_item"
+    const val AUTOFILL_SEARCH = "autofill_search"
+    const val AUTOFILL_REMEMBER = "autofill_remember_button"
+    const val AUTOFILL_JUST_FILL = "autofill_just_fill_button"
+    fun autofillEntry(section: String, position: Int) = "autofill_entry_${section}_$position"
     fun themeOption(name: String) = "theme_option_${name.lowercase()}"
     fun fontOption(name: String) = "font_option_${name.lowercase()}"
 }

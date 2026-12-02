@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts.StartActivityFo
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import app.keeberry.autofill.AutofillSetup
 import app.keeberry.ui.BackupActions
 import app.keeberry.ui.InterruptedSaveState
 import app.keeberry.ui.KeeBerryTheme
@@ -42,6 +43,9 @@ class MainActivity : ThemedActivity() {
         if (uri.scheme == ContentResolver.SCHEME_CONTENT) model.copyBackup(uri)
         else model.interrupted?.error = R.string.backup_copy_error
     }
+
+    // Android's screen for choosing the autofill service; the settings show the choice once it's made.
+    private val setAutofillService = registerForActivityResult(StartActivityForResult()) { settings.reload() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,6 +88,7 @@ class MainActivity : ThemedActivity() {
                         },
                         onLockTimeoutChange = settings::changeLockTimeout,
                         onForgetDeviceUnlock = settings::forgetDeviceUnlock,
+                        onAutofillChange = ::changeAutofill,
                     )
                 } else {
                     StartScreen(
@@ -118,6 +123,15 @@ class MainActivity : ThemedActivity() {
                     )
                 }
             }
+        }
+    }
+
+    private fun changeAutofill(on: Boolean) {
+        if (!on) return settings.disableAutofill()
+        try {
+            setAutofillService.launch(AutofillSetup.request(this))
+        } catch (_: ActivityNotFoundException) {
+            settings.reload()
         }
     }
 

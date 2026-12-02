@@ -82,6 +82,8 @@ internal class SettingsState(
     val lockTimeout: Int = 0,
     /** How many databases biometric unlock is on for. */
     val deviceUnlockCount: Int = 0,
+    /** Whether KeeBerry is Android's autofill service, or null on a device without autofill. */
+    val autofill: Boolean? = null,
 )
 
 /** Settings' own pages, which open from a row on the main one. */
@@ -102,6 +104,7 @@ internal fun SettingsScreen(
     onRecentLimitChange: (Int) -> Unit,
     onLockTimeoutChange: (Int) -> Unit = {},
     onForgetDeviceUnlock: () -> Unit = {},
+    onAutofillChange: (Boolean) -> Unit = {},
 ) {
     // Saved, so the page is still open after a theme change recreates the screen.
     var page by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
@@ -170,6 +173,34 @@ internal fun SettingsScreen(
                     modifier = Modifier.testTag(TestTags.FORGET_DEVICE_UNLOCK),
                     leadingContent = { Icon(painterResource(R.drawable.ic_fingerprint), contentDescription = null) },
                 )
+            }
+        }
+        state.autofill?.let { on ->
+            item {
+                SettingsSection(R.string.settings_autofill) {
+                    SettingsItem(
+                        headline = stringResource(R.string.autofill_service),
+                        value = stringResource(if (on) R.string.autofill_service_on else R.string.autofill_service_off),
+                        onClick = { onAutofillChange(!on) },
+                        modifier = Modifier.testTag(TestTags.AUTOFILL_SERVICE),
+                        leadingContent = { Icon(painterResource(R.drawable.ic_password), contentDescription = null) },
+                        trailingContent = {
+                            // Drawn like the dark mode switch; the whole row is its target.
+                            Switch(
+                                checked = on,
+                                onCheckedChange = null,
+                                colors = SwitchDefaults.colors(checkedIconColor = MaterialTheme.colorScheme.primary),
+                                thumbContent = {
+                                    Icon(
+                                        painterResource(if (on) R.drawable.ic_check else R.drawable.ic_switch_off),
+                                        contentDescription = null,
+                                        Modifier.size(SwitchDefaults.IconSize),
+                                    )
+                                },
+                            )
+                        },
+                    )
+                }
             }
         }
         item {

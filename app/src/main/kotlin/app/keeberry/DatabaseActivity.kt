@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
+import app.keeberry.autofill.AutofillSetup
 import app.keeberry.ui.BrowserState
 import app.keeberry.ui.DeviceUnlockState
 import app.keeberry.ui.GroupActions
@@ -77,6 +78,14 @@ class DatabaseActivity : ThemedActivity() {
         else model.keyChange?.error = R.string.create_database_key_file_save_error
     }
 
+    // Android's screen for choosing the autofill service. Like a key file picker, it keeps the database
+    // open for a while, so turning autofill on from the settings doesn't lock it.
+    private val setAutofillService = registerForActivityResult(StartActivityForResult()) {
+        pickingKey = false
+        settings.reload()
+    }
+    private lateinit var settings: SettingsViewModel
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val uri = intent.data
@@ -86,7 +95,7 @@ class DatabaseActivity : ThemedActivity() {
         }
         databaseUri = uri
         model = ViewModelProvider(this)[DatabaseViewModel::class.java]
-        val settings = ViewModelProvider(this)[SettingsViewModel::class.java]
+        settings = ViewModelProvider(this)[SettingsViewModel::class.java]
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         // After a configuration change the model still holds the database or the unlock in progress.
@@ -196,9 +205,21 @@ class DatabaseActivity : ThemedActivity() {
                             settings.forgetDeviceUnlock()
                             model.refreshDeviceUnlock()
                         },
+                        onAutofillChange = ::changeAutofill,
                     ),
                 )
             }
+        }
+    }
+
+    private fun changeAutofill(on: Boolean) {
+        if (!on) return settings.disableAutofill()
+        try {
+            pickingKey = true
+            setAutofillService.launch(AutofillSetup.request(this))
+        } catch (_: ActivityNotFoundException) {
+            pickingKey = false
+            settings.reload()
         }
     }
 
@@ -319,8 +340,11 @@ class DatabaseActivity : ThemedActivity() {
     companion object {
         const val EXTRA_DISPLAY_NAME = "app.keeberry.database.display_name"
 
-        /** How long a key file picker may stay open before what it keeps is cleared. Tests shorten it. */
-        @VisibleForTesting
+        /**
+         * How long a key file picker may stay open before what it keeps is cleared, here and on the
+         * autofill screen. Tests shorten it.
+         */
+        @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
         internal var pickerAllowanceMs = 3 * 60_000L
     }
 }
