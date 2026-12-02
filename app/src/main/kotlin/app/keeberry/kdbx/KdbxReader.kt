@@ -250,10 +250,12 @@ internal class KdbxReader(
         val decompressed = if (header.compression == 1) GZIPInputStream(stream, 8192) else stream
         val payload = DataInputStream(BoundedInput(decompressed, MAX_STREAM_BYTES, checkCancelled))
         try {
-            val decrypt = if (header.major == 3) {
+            // KDBX 4 keeps its attachments in the inner header, which gives their sizes.
+            val sizes = if (header.major == 3) null else mutableListOf<Long>()
+            val decrypt = if (sizes == null) {
                 innerStream(header.legacyStreamId, header.legacyStreamKey, chaCha20)
-            } else readInnerHeader(payload)
-            val database = readDatabaseXml(payload, decrypt, legacyHeaderHash)
+            } else readInnerHeader(payload, sizes)
+            val database = readDatabaseXml(payload, decrypt, legacyHeaderHash, sizes)
             var success = false
             try {
                 payload.drain()
@@ -268,7 +270,8 @@ internal class KdbxReader(
         }
     }
 
-    private fun readInnerHeader(source: DataInputStream): ((ByteArray) -> Unit)? {
+    /** Reads the inner header up to the document, noting in [sizes] how big each attachment is. */
+    private fun readInnerHeader(source: DataInputStream, sizes: MutableList<Long>): ((ByteArray) -> Unit)? {
         var id: Int? = null
         var key: ByteArray? = null
         try {
@@ -289,6 +292,12 @@ internal class KdbxReader(
                     2 -> {
                         checkKdbx(key == null && size in 1..1024)
                         key = source.takeBytes(size)
+                    }
+                    // An attachment: a flags byte, then its content.
+                    3 -> {
+                        checkKdbx(size >= 1)
+                        sizes.add(size - 1L)
+                        skipField(source, size)
                     }
                     else -> skipField(source, size)
                 }

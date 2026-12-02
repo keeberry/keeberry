@@ -10,6 +10,8 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import java.util.zip.ZipException
 import javax.crypto.Cipher
 import org.xml.sax.Attributes
 import org.xml.sax.SAXException
@@ -52,10 +54,10 @@ internal class XmlNode(val name: String, val attributes: MutableList<Pair<String
 }
 
 /**
- * A decrypted payload: the XML document, and for KDBX 4 the inner header's attachments. A KDBX 3
- * document keeps its attachments in its own Meta element instead.
+ * A decrypted payload: the XML document, and for KDBX 4 the inner header's attachments, each a flags
+ * byte and then its content. A KDBX 3 document keeps its attachments in its own Meta element instead.
  */
-internal class KdbxDocument(val header: KdbxHeader, val binaries: List<ByteArray>, val root: XmlNode) {
+internal class KdbxDocument(val header: KdbxHeader, val binaries: MutableList<ByteArray>, val root: XmlNode) {
     fun clear() {
         root.clear()
         binaries.forEach { it.fill(0) }
@@ -289,6 +291,9 @@ internal class GroupMissingException : Exception()
 /** Thrown when the recycle bin no longer holds the entries shown, so emptying it would lose others. */
 internal class BinChangedException : Exception()
 
+/** Thrown when an entry no longer has the attachment asked for, or the file it names is missing. */
+internal class AttachmentMissingException : Exception()
+
 /**
  * The changes KeeBerry makes to a document: a new entry, new values for an existing one or a new
  * group for it, deleting one, restoring one from the recycle bin, or emptying the bin; and adding,
@@ -323,11 +328,171 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             val target = findGroup(top, group)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
             move(document, entry, parent, target, time)
         }
+        touch(entry, time)
+        return uuid
+    }
+
+    /**
+     * Attaches [content] to the entry [uuid] as [name], in place of an attachment it already has by
+     * that name. Like an edit, this keeps the entry's previous version in its history.
+     */
+    fun attach(document: KdbxDocument, uuid: ByteArray, name: String, content: ByteArray) {
+        val entry = entryNode(document, uuid)
+        keepHistory(document, entry)
+        val binary = XmlNode("Binary").apply {
+            add("Key", name)
+            children.add(XmlNode("Value", mutableListOf("Ref" to addToPool(document, content))))
+        }
+        val existing = entry.children.indexOfFirst { it.name == "Binary" && it.child("Key")?.text == name }
+        if (existing >= 0) {
+            entry.children[existing].clear()
+            entry.children[existing] = binary
+        } else {
+            // KeePass keeps an entry's attachments right after its strings.
+            val last = entry.children.indexOfLast { it.name == "String" || it.name == "Binary" }
+            val at = if (last >= 0) last + 1 else entry.children.indexOfFirst { it.name in AFTER_STRINGS }.takeIf { it >= 0 }
+            entry.children.add(at ?: entry.children.size, binary)
+        }
+        touch(entry, documentTime(document.header, now()))
+        dropUnusedAttachments(document)
+    }
+
+    /** Removes the attachment [name] from the entry [uuid]. Its previous version, in the history, keeps it. */
+    fun detach(document: KdbxDocument, uuid: ByteArray, name: String) {
+        val entry = entryNode(document, uuid)
+        val binary = entry.children.firstOrNull { it.name == "Binary" && it.child("Key")?.text == name }
+            ?: throw AttachmentMissingException()
+        keepHistory(document, entry)
+        entry.children.remove(binary)
+        binary.clear()
+        touch(entry, documentTime(document.header, now()))
+        dropUnusedAttachments(document)
+    }
+
+    /** The content of the attachment [name] of the entry [uuid], which the caller wipes. */
+    fun attachment(document: KdbxDocument, uuid: ByteArray, name: String): ByteArray {
+        val binary = entryNode(document, uuid).children.firstOrNull { it.name == "Binary" && it.child("Key")?.text == name }
+            ?: throw AttachmentMissingException()
+        val value = binary.child("Value") ?: throw KdbxException(KdbxFailure.CORRUPT)
+        val ref = refOf(value) ?: return stored(value)
+        if (document.header.major != 3) {
+            val pooled = ref.trim().toIntOrNull()?.let(document.binaries::getOrNull) ?: throw AttachmentMissingException()
+            return pooled.copyOfRange(1, pooled.size)
+        }
+        val pooled = document.root.child("Meta")?.child("Binaries")?.childrenNamed("Binary")?.firstOrNull { idOf(it) == ref }
+            ?: throw AttachmentMissingException()
+        return stored(pooled)
+    }
+
+    private fun entryNode(document: KdbxDocument, uuid: ByteArray): XmlNode {
+        val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
+        return findPath(root, uuid)?.last() ?: throw EntryMissingException()
+    }
+
+    /** Notes that [entry] changed at [time]. */
+    private fun touch(entry: XmlNode, time: String) {
         val times = entry.child("Times") ?: entry.add("Times").also { addTimes(it, time) }
         for (name in listOf("LastModificationTime", "LastAccessTime")) {
             (times.child(name) ?: times.add(name)).text = time
         }
-        return uuid
+    }
+
+    /**
+     * Puts [content] in the database's attachments and returns what an entry names it by. KDBX 4 lists
+     * the same content once, as KeePass does; KDBX 3 stores it compressed, as KeePass does.
+     */
+    private fun addToPool(document: KdbxDocument, content: ByteArray): String {
+        if (document.header.major != 3) {
+            val binaries = document.binaries
+            val same = binaries.indexOfFirst { pooled ->
+                pooled.size == content.size + 1 && content.indices.all { pooled[it + 1] == content[it] }
+            }
+            if (same >= 0) return same.toString()
+            // Flagged for protection in memory, as KeePassXC flags them.
+            binaries.add(ByteArray(content.size + 1).also { pooled ->
+                pooled[0] = 1
+                content.copyInto(pooled, 1)
+            })
+            return (binaries.size - 1).toString()
+        }
+        val meta = document.root.child("Meta") ?: throw KdbxException(KdbxFailure.CORRUPT)
+        val pool = meta.child("Binaries") ?: XmlNode("Binaries").also { node ->
+            // Where KeePass writes it: last in Meta but for its custom data.
+            val at = meta.children.indexOfFirst { it.name == "CustomData" }
+            if (at < 0) meta.children.add(node) else meta.children.add(at, node)
+        }
+        val id = ((pool.childrenNamed("Binary").mapNotNull { idOf(it)?.trim()?.toIntOrNull() }.maxOrNull() ?: -1) + 1).toString()
+        val zipped = ByteArrayOutputStream(content.size / 2 + 64)
+        GZIPOutputStream(zipped).use { it.write(content) }
+        pool.children.add(XmlNode("Binary", mutableListOf("ID" to id, "Compressed" to "True")).also {
+            it.text = Base64.getEncoder().encodeToString(zipped.toByteArray())
+        })
+        return id
+    }
+
+    /**
+     * Drops attachments that no entry, and no past version of one, names any more, as KeePass does when
+     * it saves, so removed files don't stay in the database. KDBX 4 numbers the rest again.
+     */
+    private fun dropUnusedAttachments(document: KdbxDocument) {
+        val root = document.root.child("Root") ?: return
+        val values = mutableListOf<XmlNode>()
+        fun collect(node: XmlNode) {
+            for (child in node.children) {
+                if (child.name == "Binary") child.child("Value")?.takeIf { refOf(it) != null }?.let(values::add)
+                else collect(child)
+            }
+        }
+        collect(root)
+        if (document.header.major == 3) {
+            val used = values.mapNotNull(::refOf).toSet()
+            val pool = document.root.child("Meta")?.child("Binaries") ?: return
+            val unused = pool.childrenNamed("Binary").filter { idOf(it)?.let { id -> id !in used } == true }
+            pool.children.removeAll(unused)
+            unused.forEach(XmlNode::clear)
+            return
+        }
+        val binaries = document.binaries
+        val used = values.mapNotNull { refOf(it)?.trim()?.toIntOrNull() }.filter { it in binaries.indices }.toSortedSet()
+        if (used.size == binaries.size) return
+        val renumbered = used.withIndex().associate { (now, was) -> was to now.toString() }
+        for (value in values) {
+            val number = renumbered[refOf(value)?.trim()?.toIntOrNull()] ?: continue
+            value.attributes.replaceAll { (key, old) -> key to if (key == "Ref") number else old }
+        }
+        for (index in binaries.indices.reversed()) {
+            if (index !in used) binaries.removeAt(index).fill(0)
+        }
+    }
+
+    private fun refOf(value: XmlNode): String? = value.attributes.firstOrNull { it.first == "Ref" }?.second
+
+    private fun idOf(pooled: XmlNode): String? = pooled.attributes.firstOrNull { it.first == "ID" }?.second
+
+    /** An element's content, protected or not, unpacked if it says it's compressed. */
+    private fun stored(node: XmlNode): ByteArray {
+        val raw = node.secret?.copyOf() ?: decodeBase64(node.text.orEmpty())
+        val compressed = node.attributes.any { (key, value) -> key == "Compressed" && value.equals("true", ignoreCase = true) }
+        if (!compressed) return raw
+        try {
+            val output = ByteArrayOutputStream(raw.size * 2)
+            GZIPInputStream(raw.inputStream()).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    // As much as a whole database may hold, so a damaged file can't unpack without end.
+                    checkKdbx(output.size() <= 256 * 1024 * 1024, KdbxFailure.LIMIT)
+                }
+                buffer.fill(0)
+            }
+            return output.toByteArray()
+        } catch (_: ZipException) {
+            throw KdbxException(KdbxFailure.CORRUPT)
+        } finally {
+            raw.fill(0)
+        }
     }
 
     /**
@@ -704,6 +869,9 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
     }
 }
 
+/** The largest attachment KeeBerry adds, which keeps a database small enough to save and open again. */
+internal const val MAX_ATTACHMENT_BYTES = 32 * 1024 * 1024
+
 /**
  * Saves one entry change to a KDBX 4 database: decrypts [current] with [key], applies the change
  * to the whole document and encrypts it again, keeping everything else as it was.
@@ -849,6 +1017,18 @@ internal class KdbxSaver(
             return output.toByteArray()
         } finally {
             transformed.fill(0)
+            document.clear()
+        }
+    }
+
+    /** The content of the attachment [name] of the entry [uuid] in [current], which the caller wipes. */
+    fun attachment(current: ByteArray, key: KdbxKey, uuid: ByteArray, name: String): ByteArray {
+        val document = reader.decryptWithKey(ByteArrayInputStream(current), key) { header, payload ->
+            KdbxDocument.read(header, payload, chaCha20, checkCancelled)
+        }
+        try {
+            return EntryEdits(random, now).attachment(document, uuid, name)
+        } finally {
             document.clear()
         }
     }

@@ -3,6 +3,7 @@ package app.keeberry.ui
 import android.content.res.Configuration
 import androidx.compose.ui.tooling.preview.Preview
 import app.keeberry.kdbx.Database
+import app.keeberry.kdbx.DatabaseAttachment
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseField
 import app.keeberry.kdbx.DatabaseGroup
@@ -28,6 +29,7 @@ internal fun previewDatabase(entries: Boolean = true) = Database(
             2, "Personal / Banking", "Bank", "alex.doe", "https://bank.example.com",
             field("Recovery code", "4821-9930-1174", protected = true),
             field("Customer number", "00731942"),
+            attachments = listOf(DatabaseAttachment("Statement 2026-11.pdf", 184_320), DatabaseAttachment("Card terms.txt", 3_100)),
         ),
         entry(3, "Personal", "Wi-Fi", "home", ""),
         entry(4, "Personal / Shopping", "Online store", "alex@example.com", "https://shop.example.com"),
@@ -54,7 +56,15 @@ private fun groupUuid(path: String): ByteArray =
 private fun field(name: String, value: String, protected: Boolean = false) =
     DatabaseField(name, value.toByteArray(), protected)
 
-private fun entry(id: Int, group: String, title: String, user: String, url: String, vararg extra: DatabaseField) =
+private fun entry(
+    id: Int,
+    group: String,
+    title: String,
+    user: String,
+    url: String,
+    vararg extra: DatabaseField,
+    attachments: List<DatabaseAttachment> = emptyList(),
+) =
     DatabaseEntry(
         group,
         listOf(
@@ -66,4 +76,5 @@ private fun entry(id: Int, group: String, title: String, user: String, url: Stri
         ) + extra,
         uuid = ByteArray(16) { id.toByte() },
         groupUuid = groupUuid(group),
+        attachments = attachments,
     )

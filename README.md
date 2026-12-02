@@ -53,6 +53,9 @@ running Android 9 or later.
 - Generates passwords, with the length and kinds of character you choose, or passphrases from the
   EFF's large wordlist, and shows how strong each one is. It can fill an entry's password or a new
   master password
+- Shows each entry's attachments, opens them in another app or saves them to a file, and adds or
+  removes them, up to 32 MB each. Attachments are stored the way KeePass and KeePassXC store them,
+  and an entry's history keeps the attachments its past versions had
 - Moves deleted entries and groups to the recycle bin, where you can restore them or delete them for good
 - Remembers up to 10 recently opened databases for quick access; you choose how many in Settings
 - Fills in usernames and passwords in other apps and websites as Android's autofill service, which
@@ -74,6 +77,9 @@ running Android 9 or later.
 - Screenshots and the recent-apps preview are blocked while a database is open
 - An open database locks when you leave the app, or after a delay you choose in Settings, and
   always when the screen turns off
+- An attachment you open in another app is handed to that app alone, straight from memory, never
+  written to storage, and wiped when the database locks. As with a file picker, the database stays open for 3 minutes
+  after you open one, or for your lock delay if that's longer, so you can come back to it
 - Autofill opens the database only while you choose an entry, and locks it again as soon as the form
   is filled, or when you leave or the screen turns off
 - Biometric unlock keeps the master password encrypted with an Android Keystore key that only a

@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
@@ -25,17 +26,22 @@ import app.keeberry.kdbx.KdbxReader
 import app.keeberry.kdbx.KdbxStage
 import app.keeberry.kdbx.NativeAesKdf
 import app.keeberry.kdbx.NativeArgon2
+import app.keeberry.kdbx.AttachmentMissingException
 import app.keeberry.kdbx.BinChangedException
 import app.keeberry.kdbx.BinnedGroup
 import app.keeberry.kdbx.Database
+import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseGroup
 import app.keeberry.kdbx.EntryField
 import app.keeberry.kdbx.EntryMissingException
 import app.keeberry.kdbx.GroupMissingException
 import app.keeberry.kdbx.KdbxKey
 import app.keeberry.kdbx.KdbxSaver
+import app.keeberry.kdbx.MAX_ATTACHMENT_BYTES
 import app.keeberry.kdbx.hexString
 import app.keeberry.kdbx.utf8
+import java.io.ByteArrayOutputStream
+import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.lang.ref.WeakReference
@@ -110,6 +116,20 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     var changing by mutableStateOf(false)
         private set
     var changeError by mutableStateOf<Int?>(null)
+
+    /** Whether an attachment is being read from the file, to open it or save it to another. */
+    var loadingAttachment by mutableStateOf(false)
+        private set
+    /** Why an attachment couldn't be opened, saved or added, until the screen has shown it. */
+    var attachmentMessage by mutableStateOf<Int?>(null)
+    /** An attachment read to be opened, which the screen hands to another app, once. */
+    var attachmentToView by mutableStateOf<SharedAttachment?>(null)
+    /** The entry, by key, that the file picker is choosing a file to attach to. */
+    var attachingTo: String? = null
+    /** The attachment, by its entry's key and its name, that a file picker is choosing a file to save it to. */
+    var savingAttachment: Pair<String, String>? = null
+
+    class SharedAttachment(val uri: Uri, val type: String)
     /** The open change-master-key form, if any. */
     var keyChange by mutableStateOf<MasterKeyChange?>(null)
         private set
@@ -515,6 +535,138 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         changeFile(R.string.entry_save_missing_error, { current, key -> save(current, key, uuid, fields).bytes }, done) { reopened ->
             reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.fields?.any { it.name == name && it.text() == value } == true
         }
+    }
+
+    /** The entry with [key], in the list or in the recycle bin. */
+    private fun entryFor(key: String): DatabaseEntry? =
+        database?.let { database -> database.entries.firstOrNull { it.key == key } ?: database.binned.firstOrNull { it.key == key } }
+
+    /**
+     * Reads the attachment [name] of the entry [entryKey] from the file and hands it to another app to
+     * open. It's served from memory, and wiped when the database locks.
+     */
+    fun openAttachment(entryKey: String, name: String) = withAttachment(entryKey, name, { it }) { content ->
+        val app = getApplication<Application>()
+        attachmentToView = SharedAttachment(AttachmentProvider.share(app, name, content), AttachmentProvider.typeOf(name))
+    }
+
+    /** Writes the attachment the file picker was choosing a file for to [target]. */
+    fun saveAttachment(target: Uri) {
+        val (entryKey, name) = savingAttachment ?: return
+        savingAttachment = null
+        val app = getApplication<Application>()
+        withAttachment(entryKey, name, { content ->
+            try {
+                app.writeDocument(target, content)
+            } catch (_: IOException) {
+                throw TargetException()
+            } catch (_: SecurityException) {
+                throw TargetException()
+            } finally {
+                content.fill(0)
+            }
+        }) { Toast.makeText(app, R.string.attachment_saved, Toast.LENGTH_SHORT).show() }
+    }
+
+    /** Thrown when an attachment was read but couldn't be written where the user chose. */
+    private class TargetException : IOException()
+
+    /**
+     * Reads the attachment [name] of the entry [entryKey] from the file, as it is now, and passes it to
+     * [work] on a worker, then what that returns to [done]. One attachment is read at a time.
+     */
+    private fun <T> withAttachment(entryKey: String, name: String, work: (ByteArray) -> T, done: (T) -> Unit) {
+        val database = database ?: return
+        val uri = databaseUri ?: return
+        if (loadingAttachment) return
+        val uuid = entryFor(entryKey)?.uuid?.copyOf() ?: return
+        val key = database.key?.copy() ?: return
+        loadingAttachment = true
+        attachmentMessage = null
+        viewModelScope.launch {
+            val result = onWorker {
+                val content = try {
+                    KdbxSaver().attachment(readFile(uri), key, uuid, name)
+                } finally {
+                    key.close()
+                }
+                work(content)
+            }
+            loadingAttachment = false
+            // Locked meanwhile: nothing is shown any more, and an attachment to open is dropped.
+            if (this@DatabaseViewModel.database !== database) {
+                (result.getOrNull() as? ByteArray)?.fill(0)
+                return@launch
+            }
+            result.onSuccess(done).onFailure { error ->
+                attachmentMessage = when (error) {
+                    is AttachmentMissingException, is EntryMissingException -> R.string.attachment_missing_error
+                    is TargetException -> R.string.attachment_save_error
+                    else -> R.string.attachment_open_error
+                }
+            }
+        }
+    }
+
+    /**
+     * Attaches the file at [source] to the entry the file picker was choosing a file for, under the
+     * file's name, numbered if the entry already has an attachment by that name. Like an edit, it
+     * keeps the entry's previous version in its history.
+     */
+    fun attach(source: Uri) {
+        val entryKey = attachingTo ?: return
+        attachingTo = null
+        val entry = entryFor(entryKey) ?: return
+        val uuid = entry.uuid?.copyOf() ?: return
+        val app = getApplication<Application>()
+        val name = numberedName(app.documentName(source)?.trim()?.takeIf(String::isNotEmpty) ?: "attachment", entry.attachments.map { it.name })
+        attachmentMessage = null
+        changeFile(R.string.entry_save_missing_error, { current, key ->
+            val content = readAttachmentSource(source)
+            try {
+                edit(current, key) { attach(it, uuid, name, content) }
+            } finally {
+                content.fill(0)
+            }
+        }, { saved ->
+            // Shown on its own, since the entry has no dialog open for it.
+            if (!saved && changeError != null) {
+                attachmentMessage = changeError
+                changeError = null
+            }
+        }) { reopened -> reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.attachments?.any { it.name == name } == true }
+    }
+
+    /** Removes the attachment [name] from the entry [entryKey]. Its history keeps the version that had it. */
+    fun detach(entryKey: String, name: String) {
+        val uuid = entryFor(entryKey)?.uuid?.copyOf() ?: return
+        changeFile(R.string.attachment_missing_error, { current, key -> edit(current, key) { detach(it, uuid, name) } }) { reopened ->
+            reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.attachments?.none { it.name == name } == true
+        }
+    }
+
+    /** The content of [source], up to [MAX_ATTACHMENT_BYTES]. */
+    private fun readAttachmentSource(source: Uri): ByteArray {
+        val app = getApplication<Application>()
+        val output = ByteArrayOutputStream()
+        try {
+            (app.contentResolver.openInputStream(source) ?: throw FileNotFoundException()).use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    if (output.size() > MAX_ATTACHMENT_BYTES) throw SaveException(R.string.attachment_too_large)
+                }
+            }
+        } catch (error: SaveException) {
+            throw error
+        } catch (_: IOException) {
+            throw SaveException(R.string.attachment_read_error)
+        } catch (_: SecurityException) {
+            throw SaveException(R.string.attachment_read_error)
+        }
+        return output.toByteArray()
     }
 
     /** Shows the group [key] in the list, or the root group for null. */
@@ -1045,6 +1197,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         is SaveException -> error.messageId
         is SecurityException -> R.string.entry_save_permission_error
         is EntryMissingException, is BinChangedException -> missing
+        is AttachmentMissingException -> R.string.attachment_missing_error
         is GroupMissingException -> R.string.entry_save_group_error
         is KdbxException -> when (error.failure) {
             KdbxFailure.CREDENTIALS -> R.string.entry_save_credentials_error
@@ -1087,6 +1240,12 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         browsing = null
         groupDialog = null
         changeError = null
+        attachmentMessage = null
+        attachmentToView = null
+        attachingTo = null
+        savingAttachment = null
+        // Attachments opened in other apps stop being served.
+        AttachmentProvider.clear()
         database?.close()
         database = null
         query.clearText()
@@ -1179,4 +1338,13 @@ internal fun Context.nativeArgon2(): NativeArgon2 {
     fun memoryInfo() = ActivityManager.MemoryInfo().also(activities::getMemoryInfo)
     val budget = minOf(memoryInfo().totalMem / 8, 1L shl 30)
     return NativeArgon2(budget, freeMemory = { memoryInfo().let { maxOf(0, it.availMem - it.threshold) } })
+}
+
+/** [name], or with the first number from 2 that makes it differ from every one of [taken]: "report (2).pdf". */
+internal fun numberedName(name: String, taken: Collection<String>): String {
+    if (name !in taken) return name
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    val base = name.substring(0, dot)
+    val extension = name.substring(dot)
+    return generateSequence(2) { it + 1 }.map { "$base ($it)$extension" }.first { it !in taken }
 }

@@ -41,12 +41,17 @@ internal fun parseXml(source: InputStream, handler: StrictXmlHandler) {
 internal fun decodeBase64(text: CharSequence): ByteArray =
     Base64.getDecoder().decode(text.filterNot(Char::isWhitespace).toString())
 
+/**
+ * Reads the entries of a decrypted document. [binarySizes] are the sizes of a KDBX 4 database's
+ * attachments, from its inner header; a KDBX 3 document keeps its attachments itself, and passes null.
+ */
 internal fun readDatabaseXml(
     source: InputStream,
     decrypt: ((ByteArray) -> Unit)?,
     legacyHeaderHash: ByteArray?,
+    binarySizes: List<Long>? = null,
 ): Database {
-    val handler = DatabaseXml(decrypt, legacyHeaderHash)
+    val handler = DatabaseXml(decrypt, legacyHeaderHash, binarySizes)
     var success = false
     try {
         parseXml(source, handler)
@@ -65,26 +70,42 @@ internal fun readDatabaseXml(
 private class DatabaseXml(
     private val decrypt: ((ByteArray) -> Unit)?,
     private val legacyHeaderHash: ByteArray?,
+    private val binarySizes: List<Long>?,
 ) : StrictXmlHandler() {
-    private enum class Tag(val hasText: Boolean = false) {
+    /** [content] marks an attachment's content, which is counted rather than kept. */
+    private enum class Tag(val hasText: Boolean = false, val content: Boolean = false) {
         FILE, META, ROOT, GROUP, ENTRY, FIELD, KEY(true), VALUE(true),
         GROUP_NAME(true), GROUP_UUID(true), GROUP_PREVIOUS(true), ENTRY_UUID(true), PREVIOUS_GROUP(true), DATABASE_NAME(true),
         HEADER_HASH(true),
-        RECYCLE_BIN_UUID(true), RECYCLE_BIN_ENABLED(true), OTHER,
+        RECYCLE_BIN_UUID(true), RECYCLE_BIN_ENABLED(true),
+        BINARIES, POOL_BINARY(content = true), ENTRY_BINARY, BINARY_KEY(true), BINARY_VALUE(content = true),
+        OTHER,
     }
 
-    private class Element(val tag: Tag, val protected: Boolean) {
+    /**
+     * [id] is an attachment's ID in a KDBX 3 pool, or the Ref by which an entry names one, and
+     * [compressed] says whether the content is gzipped, so its size isn't the stored one.
+     */
+    private class Element(val tag: Tag, val protected: Boolean, val id: String?, val compressed: Boolean) {
         val text = if (tag.hasText) StringBuilder() else null
 
-        // A protected value this reader doesn't keep, such as a KDBX 3 attachment, only has to move
-        // the inner stream past its bytes. Counting them instead of buffering lifts the text limit.
-        val skipped = if (protected && !tag.hasText) Base64Length() else null
+        // An attachment's content, and any protected value this reader doesn't keep, are only counted:
+        // a protected one has to move the inner stream past its bytes, and the list shows how big an
+        // attachment is. Counting them instead of buffering lifts the text limit.
+        val skipped = if (!tag.hasText && (protected || tag.content)) Base64Length(strict = protected) else null
     }
 
-    /** The decoded size of base64 text that arrives in pieces, checked as strictly as a decode. */
-    private class Base64Length {
+    /** An attachment an entry names: by [ref] in the pool, or held in the entry itself, [size] bytes long. */
+    private class Attachment(val name: String, val ref: String?, val size: Long?)
+
+    /**
+     * The decoded size of base64 text that arrives in pieces. A [strict] count, which the inner stream
+     * relies on, is checked as strictly as a decode; any other just has no size if the text is damaged.
+     */
+    private class Base64Length(private val strict: Boolean) {
         private var symbols = 0L
         private var padding = 0
+        private var damaged = false
 
         fun add(chars: CharArray, start: Int, length: Int) {
             for (index in start until start + length) {
@@ -92,19 +113,20 @@ private class DatabaseXml(
                 when {
                     char.isWhitespace() -> Unit
                     char == '=' -> padding++
+                    padding == 0 && (char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9' || char == '+' || char == '/') -> symbols++
                     else -> {
-                        checkKdbx(padding == 0 && (char in 'A'..'Z' || char in 'a'..'z' ||
-                            char in '0'..'9' || char == '+' || char == '/'))
-                        symbols++
+                        checkKdbx(!strict)
+                        damaged = true
                     }
                 }
             }
         }
 
-        fun bytes(): Long {
+        fun bytes(): Long? {
             val total = symbols + padding
-            checkKdbx(total % 4 == 0L && padding <= 2)
-            return total / 4 * 3 - padding
+            val valid = !damaged && total % 4 == 0L && padding <= 2
+            checkKdbx(valid || !strict)
+            return if (valid) total / 4 * 3 - padding else null
         }
     }
 
@@ -138,6 +160,14 @@ private class DatabaseXml(
     private var hasRoot = false
     private var retainedBytes = 0L
     private var retainedFields = 0
+    // A KDBX 3 document's attachment pool: the size of each by ID, null if it's compressed.
+    private val pool = HashMap<String, Long?>()
+    private var attachments = mutableListOf<Attachment>()
+    private val entryAttachments = mutableListOf<List<Attachment>>()
+    private var attachmentName: String? = null
+    private var attachmentRef: String? = null
+    private var attachmentSize: Long? = null
+    private var hasAttachmentValue = false
 
     override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
         val parent = path.lastOrNull()
@@ -156,7 +186,13 @@ private class DatabaseXml(
             }
             else -> Unit
         }
-        path.addLast(Element(tag, "true".equals(attributes.getValue("Protected"), ignoreCase = true)))
+        val id = when (tag) {
+            Tag.POOL_BINARY -> attributes.getValue("ID")
+            Tag.BINARY_VALUE -> attributes.getValue("Ref")
+            else -> null
+        }
+        val compressed = "true".equals(attributes.getValue("Compressed"), ignoreCase = true)
+        path.addLast(Element(tag, "true".equals(attributes.getValue("Protected"), ignoreCase = true), id, compressed))
     }
 
     override fun characters(chars: CharArray, start: Int, length: Int) {
@@ -170,7 +206,12 @@ private class DatabaseXml(
 
     override fun endElement(uri: String, localName: String, qName: String) {
         val element = path.removeLast()
-        element.skipped?.let { skipProtected(it.bytes()) }
+        element.skipped?.let { counted ->
+            // A protected count is strict, so it always has a size.
+            val bytes = counted.bytes()
+            if (element.protected) skipProtected(checkNotNull(bytes))
+            if (element.tag.content) recordContent(element, bytes)
+        }
         val text = element.text
         if (element.protected && text != null) {
             val bytes = decodeBase64(text)
@@ -197,6 +238,7 @@ private class DatabaseXml(
 
         when (element.tag) {
             Tag.FIELD -> finishField()
+            Tag.ENTRY_BINARY -> finishAttachment()
             Tag.ENTRY -> {
                 checkKdbx(entries.size < 25_000, KdbxFailure.LIMIT)
                 val group = groups.map { it.name }.filter(String::isNotBlank).joinToString(" / ")
@@ -204,6 +246,8 @@ private class DatabaseXml(
                 entries.add(DatabaseEntry(group, fields, entryUuid, groups.lastOrNull()?.uuid))
                 entryGroups.add(groups.toList())
                 previousGroups.add(previousGroup)
+                entryAttachments.add(attachments)
+                attachments = mutableListOf()
                 fields = mutableListOf()
                 entryUuid = null
                 previousGroup = null
@@ -240,8 +284,10 @@ private class DatabaseXml(
             "HeaderHash" -> Tag.HEADER_HASH
             "RecycleBinUUID" -> Tag.RECYCLE_BIN_UUID
             "RecycleBinEnabled" -> Tag.RECYCLE_BIN_ENABLED
+            "Binaries" -> Tag.BINARIES
             else -> Tag.OTHER
         }
+        Tag.BINARIES -> if (name == "Binary") Tag.POOL_BINARY else Tag.OTHER
         Tag.ROOT, Tag.GROUP -> when (name) {
             "Group" -> Tag.GROUP
             "Entry" -> Tag.ENTRY
@@ -252,6 +298,7 @@ private class DatabaseXml(
         }
         Tag.ENTRY -> when (name) {
             "String" -> Tag.FIELD
+            "Binary" -> Tag.ENTRY_BINARY
             "UUID" -> Tag.ENTRY_UUID
             "PreviousParentGroup" -> Tag.PREVIOUS_GROUP
             else -> Tag.OTHER
@@ -259,6 +306,11 @@ private class DatabaseXml(
         Tag.FIELD -> when (name) {
             "Key" -> Tag.KEY
             "Value" -> Tag.VALUE
+            else -> Tag.OTHER
+        }
+        Tag.ENTRY_BINARY -> when (name) {
+            "Key" -> Tag.BINARY_KEY
+            "Value" -> Tag.BINARY_VALUE
             else -> Tag.OTHER
         }
         else -> Tag.OTHER
@@ -271,6 +323,8 @@ private class DatabaseXml(
                 checkKdbx(text.length <= 1024, KdbxFailure.LIMIT)
                 fieldName = text
             }
+            // Only the first name counts, and one too long to show leaves the attachment out.
+            Tag.BINARY_KEY -> if (attachmentName == null) attachmentName = text.takeIf { it.length <= 1024 }.orEmpty()
             Tag.GROUP_NAME -> {
                 checkKdbx(text.length <= 1024, KdbxFailure.LIMIT)
                 retain(text.length.toLong() * 2)
@@ -293,6 +347,48 @@ private class DatabaseXml(
             }
             else -> Unit
         }
+    }
+
+    /**
+     * Notes the size of an attachment's content, [bytes] as stored, in the pool or in the entry. Null,
+     * like a compressed size, means it isn't known.
+     */
+    private fun recordContent(element: Element, bytes: Long?) {
+        val size = bytes.takeUnless { element.compressed }
+        if (element.tag == Tag.POOL_BINARY) {
+            element.id?.let { pool[it] = size }
+            return
+        }
+        // Only the first value counts. One naming the pool has no content of its own.
+        if (hasAttachmentValue) return
+        hasAttachmentValue = true
+        attachmentRef = element.id
+        attachmentSize = size
+    }
+
+    /**
+     * Lists the attachment just read. One without a name or a value isn't one KeePass would show, so
+     * it's left out rather than failing the unlock, as it was before attachments were listed.
+     */
+    private fun finishAttachment() {
+        val name = attachmentName
+        if (!name.isNullOrEmpty() && hasAttachmentValue) {
+            checkKdbx(++retainedFields <= 150_000, KdbxFailure.LIMIT)
+            retain(name.length.toLong() * 2)
+            attachments.add(Attachment(name, attachmentRef, attachmentSize))
+        }
+        attachmentName = null
+        attachmentRef = null
+        attachmentSize = null
+        hasAttachmentValue = false
+    }
+
+    /** What an entry's attachment is called and, once the whole document is read, how big it is. */
+    private fun resolve(attachment: Attachment): DatabaseAttachment {
+        val ref = attachment.ref ?: return DatabaseAttachment(attachment.name, attachment.size)
+        val sizes = binarySizes
+        val size = if (sizes != null) ref.trim().toIntOrNull()?.let(sizes::getOrNull) else pool[ref]
+        return DatabaseAttachment(attachment.name, size)
     }
 
     private fun setFieldValue(value: ByteArray, protected: Boolean) {
@@ -346,8 +442,9 @@ private class DatabaseXml(
         val inBin = mutableListOf<DatabaseEntry>()
         entries.forEachIndexed { index, read ->
             val id = read.uuid
-            val entry = if (id == null || seenEntries.add(id.hexString())) read
-            else DatabaseEntry(read.group, read.fields, null, read.groupUuid)
+            val attachments = entryAttachments[index].map(::resolve)
+            val unique = id == null || seenEntries.add(id.hexString())
+            val entry = DatabaseEntry(read.group, read.fields, if (unique) id else null, read.groupUuid, attachments)
             val chain = entryGroups[index]
             // Deleted entries count toward the groups in the bin only, not toward the root group.
             chain.filter { !binned(chain) || binned(chain.subList(0, chain.indexOf(it) + 1)) }.forEach { it.entries++ }
@@ -358,7 +455,7 @@ private class DatabaseXml(
             val previous = previousGroups[index]
             val target = previous?.let { uuid -> outside.firstOrNull { uuid.contentEquals(it.last().uuid) } }
                 ?: allGroups.first()
-            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid))
+            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid, entry.attachments))
         }
         val groups = outside.mapNotNull { chain ->
             // A group without a valid UUID can't be named in a save.

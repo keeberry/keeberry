@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -63,6 +64,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,7 +126,11 @@ import app.keeberry.DatabaseViewModel
 import app.keeberry.EntryEditor
 import app.keeberry.MasterKeyChange
 import app.keeberry.Otp
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import app.keeberry.kdbx.Database
+import app.keeberry.kdbx.DatabaseAttachment
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseField
 
@@ -170,6 +176,22 @@ internal class BrowserState(
     val groupDialog: DatabaseViewModel.GroupDialog? = null,
     /** Names the one-time password from a link waiting for an entry, if there is one. */
     val pendingOtp: String? = null,
+    /** Whether an attachment is being read to be opened or saved. */
+    val loadingAttachment: Boolean = false,
+    /** Why an attachment couldn't be opened, saved or added, shown until dismissed. */
+    val attachmentMessage: Int? = null,
+)
+
+/** What an entry's attachments can ask for, each naming the entry by its key. */
+internal class AttachmentActions(
+    /** Opens the attachment in another app. */
+    val onOpen: (entryKey: String, name: String) -> Unit = { _, _ -> },
+    /** Saves the attachment to a file the user chooses. */
+    val onSave: (entryKey: String, name: String) -> Unit = { _, _ -> },
+    /** Attaches a file the user chooses. */
+    val onAdd: (entryKey: String) -> Unit = {},
+    val onRemove: (entryKey: String, name: String) -> Unit = { _, _ -> },
+    val onMessageShown: () -> Unit = {},
 )
 
 /**
@@ -217,6 +239,7 @@ internal fun DatabaseScreen(
     groupActions: GroupActions = GroupActions(),
     onNextOtp: (Int) -> Unit = {},
     onCancelOtp: () -> Unit = {},
+    attachmentActions: AttachmentActions = AttachmentActions(),
 ) {
     // The list and the open entry keep their place while the entry form or the recycle bin covers them.
     val browserState = rememberSaveableStateHolder()
@@ -224,7 +247,7 @@ internal fun DatabaseScreen(
         val actions = BrowserActions(
             onBack, onLock, onSavedEntryShown, onNewEntry, onEditEntry, onDeleteEntry, onRestoreEntry, onEmptyBin, onDismissChange,
             onShowBin, keyActions.onStart, settingsActions.onOpen, groupActions, onNextOtp,
-            browser.pendingOtp.takeIf { browser.canEdit }, onCancelOtp,
+            browser.pendingOtp.takeIf { browser.canEdit }, onCancelOtp, attachmentActions,
         )
         // The bin starts at its list each time it opens.
         LaunchedEffect(browser.showingBin) { if (!browser.showingBin) browserState.removeState("bin") }
@@ -253,6 +276,17 @@ internal fun DatabaseScreen(
                 },
                 confirmButton = {
                     TextButton(keyActions.onChangedShown, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.close_dialog)) }
+                },
+                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+            )
+        }
+        if (browser.attachmentMessage != null) {
+            AlertDialog(
+                onDismissRequest = attachmentActions.onMessageShown,
+                title = { Text(stringResource(R.string.attachment_error_title)) },
+                text = { Text(stringResource(browser.attachmentMessage)) },
+                confirmButton = {
+                    TextButton(attachmentActions.onMessageShown, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.close_dialog)) }
                 },
                 properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
             )
@@ -364,6 +398,7 @@ private class BrowserActions(
     /** Names the one-time password from a link waiting for an entry, if there is one, and drops it. */
     val pendingOtp: String?,
     val onCancelOtp: () -> Unit,
+    val attachments: AttachmentActions,
 )
 
 /** An item of the more-options menu. */
@@ -667,7 +702,14 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                     key(shown) {
                         var confirmingDelete by rememberSaveable { mutableStateOf(false) }
                         var confirmingRestore by rememberSaveable { mutableStateOf(false) }
+                        // The attachment whose removal is being confirmed, by name.
+                        var confirmingRemoval by rememberSaveable { mutableStateOf<String?>(null) }
+                        // Once it's gone, the dialog has done its job.
+                        LaunchedEffect(entry.attachments) {
+                            if (entry.attachments.none { it.name == confirmingRemoval }) confirmingRemoval = null
+                        }
                         val changeable = state.canEdit && entry.uuid != null
+                        val entryKey = entry.key
                         EntryDetails(
                             entry,
                             onBack = if (listShown) null else { { scope.launch { navigator.navigateBack() } } },
@@ -678,14 +720,37 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                             deleteLabel = if (bin) R.string.entry_delete_forever_action else R.string.entry_delete_action,
                             onNextOtp = if (changeable && !bin) { { actions.onNextOtp(position) } } else null,
                             changing = state.changing,
-                            // A delete or restore shows its own error in its dialog.
-                            changeError = state.changeError.takeIf { !confirmingDelete && !confirmingRestore },
+                            // A delete, restore or removal shows its own error in its dialog.
+                            changeError = state.changeError.takeIf { !confirmingDelete && !confirmingRestore && confirmingRemoval == null },
+                            attachments = AttachmentsState(
+                                list = entry.attachments,
+                                loading = state.loadingAttachment,
+                                onOpen = entryKey?.let { key -> { name: String -> actions.attachments.onOpen(key, name) } },
+                                onSave = entryKey?.let { key -> { name: String -> actions.attachments.onSave(key, name) } },
+                                onAdd = if (changeable && !bin && entryKey != null) { { actions.attachments.onAdd(entryKey) } } else null,
+                                onRemove = if (changeable && !bin) { { name: String -> confirmingRemoval = name } } else null,
+                            ),
                         )
                         val title = titleOf(entry)
                         val dismiss = {
                             confirmingDelete = false
                             confirmingRestore = false
+                            confirmingRemoval = null
                             actions.onDismissChange()
+                        }
+                        val removing = confirmingRemoval
+                        if (removing != null && entryKey != null) {
+                            ChangeDialog(
+                                title = R.string.attachment_remove_title,
+                                message = stringResource(R.string.attachment_remove_message, removing),
+                                confirm = R.string.attachment_remove_confirm,
+                                progress = R.string.attachment_removing,
+                                confirmTag = TestTags.CONFIRM_REMOVE_ATTACHMENT,
+                                busy = state.changing,
+                                error = state.changeError,
+                                onConfirm = { actions.attachments.onRemove(entryKey, removing) },
+                                onDismiss = dismiss,
+                            )
                         }
                         if (confirmingDelete) {
                             // From the bin, or with the bin turned off, an entry is deleted for good.
@@ -1128,6 +1193,7 @@ private fun EntryDetails(
     onNextOtp: (() -> Unit)? = null,
     changing: Boolean = false,
     changeError: Int? = null,
+    attachments: AttachmentsState = AttachmentsState(entry.attachments),
 ) {
     // The one-time password, if the entry has one KeeBerry can read, shows as a live code in place
     // of the fields that store it, right after the password.
@@ -1201,7 +1267,111 @@ private fun EntryDetails(
                 val at = otpAt + index + if (otp != null) 1 else 0
                 FieldItem(field, ListItemDefaults.segmentedShapes(at, count))
             }
+            attachmentItems(attachments, changing)
         }
+    }
+}
+
+/**
+ * An entry's attachments and what can be done with them: [onOpen] and [onSave] for an entry with a
+ * UUID, [onAdd] and [onRemove] when it can be changed too.
+ */
+internal class AttachmentsState(
+    val list: List<DatabaseAttachment>,
+    /** Whether one is being read, to be opened or saved. */
+    val loading: Boolean = false,
+    val onOpen: ((String) -> Unit)? = null,
+    val onSave: ((String) -> Unit)? = null,
+    val onAdd: (() -> Unit)? = null,
+    val onRemove: ((String) -> Unit)? = null,
+)
+
+/** The attachments section of an entry's details, shown when it has some or can have some added. */
+private fun LazyListScope.attachmentItems(state: AttachmentsState, changing: Boolean) {
+    val list = state.list
+    val onAdd = state.onAdd
+    if (list.isEmpty() && onAdd == null) return
+    item(key = "attachments heading") {
+        Text(
+            stringResource(R.string.attachments),
+            Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp).semantics { heading() },
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+    val keys = uniqueKeys(list.map { it.name })
+    itemsIndexed(list, key = { index, _ -> "attachment " + keys[index] }) { index, attachment ->
+        AttachmentItem(attachment, ListItemDefaults.segmentedShapes(index, list.size), state)
+    }
+    if (state.loading) {
+        item(key = "attachment loading") {
+            val status = stringResource(R.string.attachment_loading)
+            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp).semantics { contentDescription = status })
+        }
+    }
+    if (onAdd != null) {
+        item(key = "add attachment") {
+            OutlinedButton(
+                onAdd,
+                enabled = !changing,
+                shapes = ButtonDefaults.shapes(),
+                modifier = Modifier.padding(top = 12.dp).testTag(TestTags.ADD_ATTACHMENT),
+            ) {
+                Icon(painterResource(R.drawable.ic_attach), contentDescription = null, Modifier.size(ButtonDefaults.IconSize))
+                Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                Text(stringResource(if (changing) R.string.attachment_adding else R.string.attachment_add))
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentItem(attachment: DatabaseAttachment, shapes: ListItemShapes, state: AttachmentsState) {
+    val context = LocalContext.current
+    val name = attachment.name
+    val trailing: @Composable () -> Unit = {
+        Row {
+            state.onSave?.let { onSave ->
+                val save = stringResource(R.string.attachment_save, name)
+                WithTooltip(save) {
+                    IconButton({ onSave(name) }, enabled = !state.loading, shapes = IconButtonDefaults.shapes()) {
+                        Icon(painterResource(R.drawable.ic_download), save)
+                    }
+                }
+            }
+            state.onRemove?.let { onRemove ->
+                val remove = stringResource(R.string.attachment_remove, name)
+                WithTooltip(remove) {
+                    IconButton(
+                        { onRemove(name) },
+                        shapes = IconButtonDefaults.shapes(),
+                        modifier = Modifier.testTag(TestTags.removeAttachment(name)),
+                    ) { Icon(painterResource(R.drawable.ic_delete), remove) }
+                }
+            }
+        }
+    }
+    val supporting: (@Composable () -> Unit)? = attachment.size?.let { size -> { Text(Formatter.formatShortFileSize(context, size)) } }
+    val leading: @Composable () -> Unit = { Icon(painterResource(R.drawable.ic_attach), contentDescription = null) }
+    val title: @Composable () -> Unit = { Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+    val onOpen = state.onOpen
+    if (onOpen == null) {
+        SegmentedListItem(
+            shapes = shapes, colors = segmentedListColors(), leadingContent = leading, trailingContent = trailing,
+            supportingContent = supporting, content = title,
+        )
+    } else {
+        val open = stringResource(R.string.attachment_open, name)
+        SegmentedListItem(
+            onClick = { if (!state.loading) onOpen(name) },
+            shapes = shapes,
+            colors = segmentedListColors(),
+            modifier = Modifier.testTag(TestTags.attachment(name)).semantics { onClick(label = open, action = null) },
+            leadingContent = leading,
+            trailingContent = trailing,
+            supportingContent = supporting,
+            content = title,
+        )
     }
 }
 

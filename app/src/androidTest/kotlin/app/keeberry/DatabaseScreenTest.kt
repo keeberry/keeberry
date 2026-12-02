@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.text.format.Formatter
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
@@ -333,6 +335,48 @@ class DatabaseScreenTest {
         waitForSaved()
         savedFile().use { database ->
             assertEquals("Passwords / Work", database.entries.single { it.title == "Grouped entry" }.group)
+        }
+    }
+
+    @Test
+    fun listsAndRemovesAnEntrysAttachments() = withDatabase("attachments-modern.kdbx") {
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNodeWithTag(TestTags.attachment("note.txt")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(Formatter.formatShortFileSize(context, 3000)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.removeAttachment("note.txt")).performScrollTo().performClick()
+        compose.onNodeWithText(context.getString(R.string.attachment_remove_message, "note.txt")).assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.CONFIRM_REMOVE_ATTACHMENT).performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.attachment("note.txt"))).fetchSemanticsNodes().isEmpty() }
+        // The dialog closes once it's gone.
+        compose.onNodeWithTag(TestTags.CONFIRM_REMOVE_ATTACHMENT).assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.attachment("blob.bin")).performScrollTo().assertIsDisplayed()
+        savedFile().use { database ->
+            assertEquals(listOf("blob.bin"), database.entries.single { it.title == "Sample entry" }.attachments.map { it.name })
+        }
+    }
+
+    @Test
+    fun attachesAFileUnderANameTheEntryDoesntUseYet() = withDatabase("attachments-modern.kdbx") { scenario ->
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNodeWithTag(TestTags.ADD_ATTACHMENT).performScrollTo().assertIsDisplayed()
+        // What the file picker hands back, twice: the second copy gets a number.
+        val source = Fixtures.uri("fixture.keyx")
+        for (name in listOf("fixture.keyx", "fixture (2).keyx")) {
+            scenario.onActivity { activity ->
+                val model = ViewModelProvider(activity)[DatabaseViewModel::class.java]
+                model.attachingTo = model.database!!.entries.single { it.title == "Sample entry" }.key
+                model.attach(source)
+            }
+            compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.attachment(name))).fetchSemanticsNodes().isNotEmpty() }
+        }
+        val expected = File(context.cacheDir, "fixtures/fixture.keyx").readBytes()
+        val bytes = File(context.cacheDir, "fixtures/$fixture").readBytes()
+        savedFile().use { database ->
+            val entry = database.entries.single { it.title == "Sample entry" }
+            assertEquals(listOf("blob.bin", "fixture (2).keyx", "fixture.keyx", "note.txt"), entry.attachments.map { it.name }.sorted())
+            assertTrue(KdbxSaver().attachment(bytes, database.key!!, entry.uuid!!, "fixture (2).keyx").contentEquals(expected))
         }
     }
 

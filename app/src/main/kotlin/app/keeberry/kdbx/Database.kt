@@ -56,13 +56,15 @@ internal class Database(
 
 /**
  * [uuid] is null only for an entry stored without a valid one, which can't be edited. [group] is the
- * path of the group it's in, and [groupUuid] that group's UUID, if it has a valid one.
+ * path of the group it's in, and [groupUuid] that group's UUID, if it has a valid one. [attachments]
+ * name its files, whose content stays in the file until one is opened.
  */
 internal class DatabaseEntry(
     val group: String,
     val fields: List<DatabaseField>,
     val uuid: ByteArray? = null,
     val groupUuid: ByteArray? = null,
+    val attachments: List<DatabaseAttachment> = emptyList(),
 ) {
     val title: String get() = fields.firstOrNull { it.name == "Title" }?.text().orEmpty()
 
@@ -94,6 +96,12 @@ internal class DatabaseGroup(
 internal class BinnedGroup(val uuid: ByteArray, val name: String, val entries: Int, val restoreTo: String) {
     val key: String get() = uuid.hexString()
 }
+
+/**
+ * A file attached to an entry. [size] is in bytes, or null when the file only knows it once the
+ * attachment is unpacked, as for a compressed KDBX 3 attachment.
+ */
+internal class DatabaseAttachment(val name: String, val size: Long?)
 
 internal class DatabaseField(val name: String, private val bytes: ByteArray, val protected: Boolean) {
     val sensitive: Boolean = protected || name == "Password"

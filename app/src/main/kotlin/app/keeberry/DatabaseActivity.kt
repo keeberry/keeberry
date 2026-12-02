@@ -23,6 +23,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import app.keeberry.autofill.AutofillSetup
+import app.keeberry.ui.AttachmentActions
 import app.keeberry.ui.BrowserState
 import app.keeberry.ui.DeviceUnlockState
 import app.keeberry.ui.GroupActions
@@ -36,6 +37,8 @@ class DatabaseActivity : ThemedActivity() {
     private lateinit var model: DatabaseViewModel
     private lateinit var databaseUri: Uri
     private var pickingKey = false
+    /** Whether an attachment was just handed to another app to open, which keeps the database open a while. */
+    private var viewingAttachment = false
     /** Dismisses the biometric prompt on screen, which leaving the app does. */
     private var promptSignal: CancellationSignal? = null
     private val main = Handler(Looper.getMainLooper())
@@ -78,6 +81,20 @@ class DatabaseActivity : ThemedActivity() {
         else model.keyChange?.error = R.string.create_database_key_file_save_error
     }
 
+    private val pickAttachment = registerForActivityResult(StartActivityForResult()) { result ->
+        pickingKey = false
+        val uri = result.data?.data
+        if (result.resultCode == RESULT_OK && uri?.scheme == ContentResolver.SCHEME_CONTENT) model.attach(uri)
+        else model.attachingTo = null
+    }
+
+    private val createAttachmentDocument = registerForActivityResult(StartActivityForResult()) { result ->
+        pickingKey = false
+        val uri = result.data?.data
+        if (result.resultCode == RESULT_OK && uri?.scheme == ContentResolver.SCHEME_CONTENT) model.saveAttachment(uri)
+        else model.savingAttachment = null
+    }
+
     // Android's screen for choosing the autofill service. Like a key file picker, it keeps the database
     // open for a while, so turning autofill on from the settings doesn't lock it.
     private val setAutofillService = registerForActivityResult(StartActivityForResult()) {
@@ -109,6 +126,12 @@ class DatabaseActivity : ThemedActivity() {
             KeeBerryTheme(settings.font) {
                 val prompt = model.prompt
                 LaunchedEffect(prompt) { if (prompt != null) showPrompt(fileName) }
+                val shared = model.attachmentToView
+                LaunchedEffect(shared) {
+                    if (shared == null) return@LaunchedEffect
+                    model.attachmentToView = null
+                    viewAttachment(shared)
+                }
                 DatabaseScreen(
                     fileName = fileName,
                     unlock = UnlockState(
@@ -130,7 +153,7 @@ class DatabaseActivity : ThemedActivity() {
                     browser = model.database?.let {
                         BrowserState(
                             it, model.canEdit, model.query, model.savedEntry, model.changing, model.changeError, model.showingBin,
-                            model.browsing, model.groupDialog, PendingOtp.label,
+                            model.browsing, model.groupDialog, PendingOtp.label, model.loadingAttachment, model.attachmentMessage,
                         )
                     },
                     editor = model.editor,
@@ -207,6 +230,13 @@ class DatabaseActivity : ThemedActivity() {
                         },
                         onAutofillChange = ::changeAutofill,
                     ),
+                    attachmentActions = AttachmentActions(
+                        onOpen = model::openAttachment,
+                        onSave = ::chooseAttachmentTarget,
+                        onAdd = ::chooseAttachment,
+                        onRemove = model::detach,
+                        onMessageShown = { model.attachmentMessage = null },
+                    ),
                 )
             }
         }
@@ -224,6 +254,39 @@ class DatabaseActivity : ThemedActivity() {
     }
 
     private fun chooseKeyFile() = launchPicker(pickKeyDocument, openKeyDocument())
+
+    private fun chooseAttachment(entryKey: String) {
+        model.attachingTo = entryKey
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        launchPicker(pickAttachment, intent) { model.attachingTo = null }
+    }
+
+    private fun chooseAttachmentTarget(entryKey: String, name: String) {
+        model.savingAttachment = entryKey to name
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(AttachmentProvider.typeOf(name))
+            .putExtra(Intent.EXTRA_TITLE, name)
+        launchPicker(createAttachmentDocument, intent) { model.savingAttachment = null }
+    }
+
+    /**
+     * Opens an attachment in whichever app the user picks for its type. Like a file picker, that app
+     * keeps the database open for a while, since the attachment is read from KeeBerry's memory and is
+     * wiped when the database locks.
+     */
+    private fun viewAttachment(shared: DatabaseViewModel.SharedAttachment) {
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(shared.uri, shared.type)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            viewingAttachment = true
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            viewingAttachment = false
+            model.attachmentMessage = R.string.attachment_no_viewer
+        }
+    }
 
     // Access can be kept across restarts, which biometric unlock needs to read the key file later.
     private fun openKeyDocument() = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -252,19 +315,27 @@ class DatabaseActivity : ThemedActivity() {
         return "${name.orEmpty().toFileName()}.keyx"
     }
 
-    private fun launchPicker(launcher: ActivityResultLauncher<Intent>, intent: Intent) {
+    private fun launchPicker(launcher: ActivityResultLauncher<Intent>, intent: Intent, onUnavailable: (() -> Unit)? = null) {
         try {
             pickingKey = true
             launcher.launch(intent)
         } catch (_: ActivityNotFoundException) {
             pickingKey = false
             val form = model.keyChange
-            if (form != null) form.error = R.string.file_picker_unavailable else model.error = R.string.file_picker_unavailable
+            when {
+                onUnavailable != null -> {
+                    onUnavailable()
+                    model.attachmentMessage = R.string.file_picker_unavailable
+                }
+                form != null -> form.error = R.string.file_picker_unavailable
+                else -> model.error = R.string.file_picker_unavailable
+            }
         }
     }
 
     override fun onStart() {
         super.onStart()
+        viewingAttachment = false
         main.removeCallbacks(lockLater)
         val deadline = lockAt
         lockAt = null
@@ -274,11 +345,12 @@ class DatabaseActivity : ThemedActivity() {
 
     override fun onStop() {
         // A configuration change recreates this screen around the same model, so only leaving
-        // the app clears the password and locks the database. A key file picker the user opened
-        // keeps both for a while, so the forms still hold what was typed when it returns. A biometric
+        // the app clears the password and locks the database. A file picker the user opened keeps
+        // both for a while, so the forms still hold what was typed when it returns, and so does an
+        // app opening an attachment, which reads it from the open database's memory. A biometric
         // prompt, which sits over this screen without stopping it, is dismissed.
         if (!isChangingConfigurations) {
-            if (pickingKey) {
+            if (pickingKey || viewingAttachment) {
                 leavePicking()
             } else {
                 promptSignal?.cancel()
@@ -307,9 +379,10 @@ class DatabaseActivity : ThemedActivity() {
     }
 
     /**
-     * Leaving for a key file picker. The picker is in KeeBerry's task, and the user can go on from it to
-     * other apps without this screen hearing of it, so the password and the database are kept only for
-     * the lock timeout, or for [pickerAllowanceMs] if that's longer, to give time to find the file.
+     * Leaving for a file picker, or for an app opening an attachment. Either is often in KeeBerry's task,
+     * and the user can go on from it to other apps without this screen hearing of it, so the password
+     * and the database are kept only for the lock timeout, or for [pickerAllowanceMs] if that's longer,
+     * to give time to find the file or look at the attachment.
      */
     private fun leavePicking() {
         expireIn(maxOf(AppSettings(this).lockTimeout * 1000L, pickerAllowanceMs))
