@@ -39,6 +39,10 @@
                 <data android:host="hotp" />
             </intent-filter>
         </activity>
+        <!-- Clears a copied password from the clipboard, even after Android ended KeeBerry's process. -->
+        <receiver
+            android:name=".ClipboardClearReceiver"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true">

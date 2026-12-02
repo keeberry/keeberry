@@ -36,6 +36,8 @@ import app.keeberry.ui.TestTags
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.After
@@ -57,7 +59,10 @@ class DatabaseScreenTest {
     fun resetSettings() {
         context.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
         AppSettings(context).theme = AppSettings.Theme.SYSTEM
-        InstrumentationRegistry.getInstrumentation().runOnMainSync { PendingOtp.cancel() }
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            PendingOtp.cancel()
+            DatabaseClipboard.cancelClear(context)
+        }
         File(context.noBackupFilesDir, "save-backups").deleteRecursively()
     }
 
@@ -517,6 +522,56 @@ class DatabaseScreenTest {
         assertTrue(sensitive)
         // Copying doesn't reveal the field.
         compose.onNodeWithText("sample-password").assertDoesNotExist()
+    }
+
+    @Test
+    fun aCopiedPasswordIsClearedByAnAlarmThatOutlivesTheProcess() = withDatabase {
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        copyPassword()
+        assertEquals("sample-password", clipboardText())
+        // Android delivers the alarm itself, starting KeeBerry again if its process was ended.
+        val alarm = DatabaseClipboard.pendingAlarm(context)
+        assertNotNull(alarm)
+        alarm!!.send()
+        compose.waitUntil(5_000) { clipboardText() == null }
+    }
+
+    @Test
+    fun anAlarmLeavesANewerCopyAlone() = withDatabase {
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        copyPassword()
+        val stale = Intent(context, ClipboardClearReceiver::class.java).putExtra(ClipboardClearReceiver.EXTRA_COPY_ID, 1L)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { ClipboardClearReceiver().onReceive(context, stale) }
+        assertEquals("sample-password", clipboardText())
+    }
+
+    @Test
+    fun copyingSomethingThatIsntSecretCancelsTheAlarm() = withDatabase {
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        copyPassword()
+        assertNotNull(DatabaseClipboard.pendingAlarm(context))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            DatabaseClipboard.copy(context, "Username", "sample-user", sensitive = false)
+        }
+        assertNull(DatabaseClipboard.pendingAlarm(context))
+        assertEquals("sample-user", clipboardText())
+    }
+
+    private fun copyPassword() {
+        val password = context.getString(R.string.field_password)
+        compose.onNodeWithContentDescription(context.getString(R.string.database_copy_field, password)).performClick()
+    }
+
+    /** What the clipboard holds, read on the main thread while KeeBerry is in the foreground. */
+    private fun clipboardText(): String? {
+        var text: String? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            text = context.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.text?.toString()
+        }
+        return text
     }
 
     @Test
