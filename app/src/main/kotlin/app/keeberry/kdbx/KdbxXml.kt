@@ -79,6 +79,7 @@ private class DatabaseXml(
         HEADER_HASH(true),
         RECYCLE_BIN_UUID(true), RECYCLE_BIN_ENABLED(true),
         BINARIES, POOL_BINARY(content = true), ENTRY_BINARY, BINARY_KEY(true), BINARY_VALUE(content = true),
+        HISTORY, PAST_VERSION,
         OTHER,
     }
 
@@ -168,6 +169,9 @@ private class DatabaseXml(
     private var attachmentRef: String? = null
     private var attachmentSize: Long? = null
     private var hasAttachmentValue = false
+    // Past versions of the entry being read, which are counted and otherwise left in the file.
+    private var history = 0
+    private val entryHistories = mutableListOf<Int>()
 
     override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
         val parent = path.lastOrNull()
@@ -184,6 +188,7 @@ private class DatabaseXml(
                 groups.addLast(Group())
                 allGroups.add(groups.toList())
             }
+            Tag.PAST_VERSION -> history++
             else -> Unit
         }
         val id = when (tag) {
@@ -247,6 +252,8 @@ private class DatabaseXml(
                 entryGroups.add(groups.toList())
                 previousGroups.add(previousGroup)
                 entryAttachments.add(attachments)
+                entryHistories.add(history)
+                history = 0
                 attachments = mutableListOf()
                 fields = mutableListOf()
                 entryUuid = null
@@ -301,8 +308,10 @@ private class DatabaseXml(
             "Binary" -> Tag.ENTRY_BINARY
             "UUID" -> Tag.ENTRY_UUID
             "PreviousParentGroup" -> Tag.PREVIOUS_GROUP
+            "History" -> Tag.HISTORY
             else -> Tag.OTHER
         }
+        Tag.HISTORY -> if (name == "Entry") Tag.PAST_VERSION else Tag.OTHER
         Tag.FIELD -> when (name) {
             "Key" -> Tag.KEY
             "Value" -> Tag.VALUE
@@ -444,7 +453,7 @@ private class DatabaseXml(
             val id = read.uuid
             val attachments = entryAttachments[index].map(::resolve)
             val unique = id == null || seenEntries.add(id.hexString())
-            val entry = DatabaseEntry(read.group, read.fields, if (unique) id else null, read.groupUuid, attachments)
+            val entry = DatabaseEntry(read.group, read.fields, if (unique) id else null, read.groupUuid, attachments, entryHistories[index])
             val chain = entryGroups[index]
             // Deleted entries count toward the groups in the bin only, not toward the root group.
             chain.filter { !binned(chain) || binned(chain.subList(0, chain.indexOf(it) + 1)) }.forEach { it.entries++ }
@@ -455,7 +464,7 @@ private class DatabaseXml(
             val previous = previousGroups[index]
             val target = previous?.let { uuid -> outside.firstOrNull { uuid.contentEquals(it.last().uuid) } }
                 ?: allGroups.first()
-            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid, entry.attachments))
+            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid, entry.attachments, entry.history))
         }
         val groups = outside.mapNotNull { chain ->
             // A group without a valid UUID can't be named in a save.

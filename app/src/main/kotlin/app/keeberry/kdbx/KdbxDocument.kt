@@ -294,11 +294,14 @@ internal class BinChangedException : Exception()
 /** Thrown when an entry no longer has the attachment asked for, or the file it names is missing. */
 internal class AttachmentMissingException : Exception()
 
+/** Thrown when an entry's history no longer holds the versions shown, changed elsewhere since. */
+internal class HistoryChangedException : Exception()
+
 /**
  * The changes KeeBerry makes to a document: a new entry, new values for an existing one or a new
- * group for it, deleting one, restoring one from the recycle bin, or emptying the bin; and adding,
- * renaming, moving, deleting or restoring a group. Like KeePass, an edit keeps the entry's previous
- * version in its history.
+ * group for it, deleting one, restoring one from the recycle bin, or emptying the bin; adding or
+ * removing an attachment; restoring or deleting a past version; and adding, renaming, moving,
+ * deleting or restoring a group. Like KeePass, an edit keeps the entry's previous version in its history.
  */
 internal class EntryEdits(private val random: SecureRandom, private val now: () -> Long) {
     /**
@@ -369,9 +372,14 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         dropUnusedAttachments(document)
     }
 
-    /** The content of the attachment [name] of the entry [uuid], which the caller wipes. */
-    fun attachment(document: KdbxDocument, uuid: ByteArray, name: String): ByteArray {
-        val binary = entryNode(document, uuid).children.firstOrNull { it.name == "Binary" && it.child("Key")?.text == name }
+    /**
+     * The content of the attachment [name] of the entry [uuid], or of its past [version], which the
+     * caller wipes.
+     */
+    fun attachment(document: KdbxDocument, uuid: ByteArray, name: String, version: VersionKey? = null): ByteArray {
+        val entry = entryNode(document, uuid)
+        val source = if (version == null) entry else pastVersion(entry, version)
+        val binary = source.children.firstOrNull { it.name == "Binary" && it.child("Key")?.text == name }
             ?: throw AttachmentMissingException()
         val value = binary.child("Value") ?: throw KdbxException(KdbxFailure.CORRUPT)
         val ref = refOf(value) ?: return stored(value)
@@ -382,6 +390,128 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val pooled = document.root.child("Meta")?.child("Binaries")?.childrenNamed("Binary")?.firstOrNull { idOf(it) == ref }
             ?: throw AttachmentMissingException()
         return stored(pooled)
+    }
+
+    /** The past versions of the entry [uuid], which the caller clears. */
+    fun history(document: KdbxDocument, uuid: ByteArray): EntryHistory {
+        val entry = entryNode(document, uuid)
+        val versions = mutableListOf<PastVersion>()
+        try {
+            entry.child("History")?.childrenNamed("Entry")?.forEachIndexed { index, version ->
+                val stamp = modifiedText(version)
+                val past = DatabaseEntry("", fieldsOf(version), uuid.copyOf(), null, attachmentsOf(document, version))
+                versions.add(PastVersion(past, parseDocumentTime(stamp), VersionKey(index, stamp)))
+            }
+        } catch (error: Throwable) {
+            versions.forEach { it.entry.clear() }
+            throw error
+        }
+        return EntryHistory(parseDocumentTime(modifiedText(entry)), versions)
+    }
+
+    /**
+     * Puts the past [version] of the entry [uuid] back, as KeePass restores one: the entry takes its
+     * fields, attachments, icon, colours, tags, auto-type settings and expiry, and keeps its UUID, its
+     * place and the rest of its times. What it held until now is kept in its history, like an edit.
+     */
+    fun restoreVersion(document: KdbxDocument, uuid: ByteArray, version: VersionKey) {
+        val entry = entryNode(document, uuid)
+        // Copied first: keeping the current version may drop the oldest one to stay within the limit.
+        val restored = pastVersion(entry, version).deepCopy()
+        try {
+            keepHistory(document, entry)
+            val own = setOf("UUID", "Times", "History", "PreviousParentGroup")
+            val replaced = entry.children.filter { it.name !in own }
+            entry.children.removeAll(replaced)
+            replaced.forEach(XmlNode::clear)
+            // KeePass writes an entry's settings before its times, and its strings and the rest after.
+            val timesAt = restored.children.indexOfFirst { it.name == "Times" }
+            val content = restored.children.withIndex().filter { (_, child) -> child.name !in own }
+            val before = content.filter { (at, _) -> at < timesAt }.map { it.value }
+            val after = content.filter { (at, _) -> at > timesAt }.map { it.value }
+            val settingsAt = entry.children.indexOfFirst { it.name == "PreviousParentGroup" || it.name == "Times" }
+                .takeIf { it >= 0 } ?: (entry.children.indexOfFirst { it.name == "UUID" } + 1)
+            entry.children.addAll(settingsAt, before)
+            val historyAt = entry.children.indexOfFirst { it.name == "History" }.takeIf { it >= 0 } ?: entry.children.size
+            entry.children.addAll(historyAt, after)
+            restored.children.removeAll(before + after)
+            val time = documentTime(document.header, now())
+            val times = entry.child("Times") ?: XmlNode("Times").also { node ->
+                addTimes(node, time)
+                entry.children.add(entry.children.indexOfFirst { it.name == "UUID" } + 1, node)
+            }
+            for (name in listOf("Expires", "ExpiryTime")) {
+                val text = restored.child("Times")?.child(name)?.text ?: continue
+                (times.child(name) ?: times.add(name)).text = text
+            }
+            touch(entry, time)
+        } finally {
+            restored.clear()
+        }
+        dropUnusedAttachments(document)
+    }
+
+    /** Deletes the past [version] of the entry [uuid] for good. */
+    fun deleteVersion(document: KdbxDocument, uuid: ByteArray, version: VersionKey) {
+        val entry = entryNode(document, uuid)
+        val past = pastVersion(entry, version)
+        entry.child("History")?.children?.remove(past)
+        past.clear()
+        dropUnusedAttachments(document)
+    }
+
+    /**
+     * Deletes every past version of the entry [uuid] for good, if its history still holds just the
+     * versions the user saw, [expected] by the modification times they were stored with.
+     */
+    fun deleteHistory(document: KdbxDocument, uuid: ByteArray, expected: List<String>) {
+        val entry = entryNode(document, uuid)
+        val history = entry.child("History") ?: XmlNode("History")
+        val versions = history.childrenNamed("Entry")
+        if (versions.map(::modifiedText) != expected) throw HistoryChangedException()
+        history.children.removeAll(versions)
+        versions.forEach(XmlNode::clear)
+        dropUnusedAttachments(document)
+    }
+
+    /** The past [version] of [entry], if its history still has it where it was. */
+    private fun pastVersion(entry: XmlNode, version: VersionKey): XmlNode =
+        entry.child("History")?.childrenNamed("Entry")?.getOrNull(version.index)?.takeIf { modifiedText(it) == version.stamp }
+            ?: throw HistoryChangedException()
+
+    private fun modifiedText(entry: XmlNode): String = entry.child("Times")?.child("LastModificationTime")?.text?.trim().orEmpty()
+
+    /** An entry element's strings, as the reader lists them, which the caller wipes. */
+    private fun fieldsOf(entry: XmlNode): List<DatabaseField> {
+        val fields = mutableListOf<DatabaseField>()
+        for (string in entry.childrenNamed("String")) {
+            val name = string.child("Key")?.text ?: continue
+            val value = string.child("Value") ?: continue
+            val secret = value.secret
+            fields.add(DatabaseField(name, secret?.copyOf() ?: value.text.orEmpty().toByteArray(), secret != null))
+        }
+        return fields
+    }
+
+    /** An entry element's attachments, with their sizes where the file knows them without unpacking. */
+    private fun attachmentsOf(document: KdbxDocument, entry: XmlNode): List<DatabaseAttachment> =
+        entry.childrenNamed("Binary").mapNotNull { binary ->
+            val name = binary.child("Key")?.text?.takeIf { it.isNotEmpty() && it.length <= 1024 } ?: return@mapNotNull null
+            val value = binary.child("Value") ?: return@mapNotNull null
+            val ref = refOf(value)
+            val size = when {
+                ref == null -> sizeOf(value)
+                document.header.major != 3 -> ref.trim().toIntOrNull()?.let(document.binaries::getOrNull)?.let { it.size - 1L }
+                else -> document.root.child("Meta")?.child("Binaries")?.childrenNamed("Binary")?.firstOrNull { idOf(it) == ref }?.let(::sizeOf)
+            }
+            DatabaseAttachment(name, size)
+        }
+
+    /** The size of content stored in [node], or null if it's compressed or damaged. */
+    private fun sizeOf(node: XmlNode): Long? {
+        if (node.attributes.any { (key, value) -> key == "Compressed" && value.equals("true", ignoreCase = true) }) return null
+        node.secret?.let { return it.size.toLong() }
+        return runCatching { decodeBase64(node.text.orEmpty()) }.getOrNull()?.let { bytes -> bytes.size.toLong().also { bytes.fill(0) } }
     }
 
     private fun entryNode(document: KdbxDocument, uuid: ByteArray): XmlNode {
@@ -1021,13 +1151,24 @@ internal class KdbxSaver(
         }
     }
 
-    /** The content of the attachment [name] of the entry [uuid] in [current], which the caller wipes. */
-    fun attachment(current: ByteArray, key: KdbxKey, uuid: ByteArray, name: String): ByteArray {
+    /**
+     * The content of the attachment [name] of the entry [uuid] in [current], or of its past [version],
+     * which the caller wipes.
+     */
+    fun attachment(current: ByteArray, key: KdbxKey, uuid: ByteArray, name: String, version: VersionKey? = null): ByteArray =
+        read(current, key) { EntryEdits(random, now).attachment(it, uuid, name, version) }
+
+    /** The past versions of the entry [uuid] in [current], which the caller clears. */
+    fun history(current: ByteArray, key: KdbxKey, uuid: ByteArray): EntryHistory =
+        read(current, key) { EntryEdits(random, now).history(it, uuid) }
+
+    /** Decrypts [current] and returns what [work] finds in it. */
+    private fun <T> read(current: ByteArray, key: KdbxKey, work: (KdbxDocument) -> T): T {
         val document = reader.decryptWithKey(ByteArrayInputStream(current), key) { header, payload ->
             KdbxDocument.read(header, payload, chaCha20, checkCancelled)
         }
         try {
-            return EntryEdits(random, now).attachment(document, uuid, name)
+            return work(document)
         } finally {
             document.clear()
         }

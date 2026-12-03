@@ -309,6 +309,36 @@
     <string name="attachment_saved">Attachment saved.</string>
     <string name="attachment_read_error">That file couldn’t be read.</string>
     <string name="attachment_too_large">Attachments can be up to 32 MB.</string>
+    <string name="history">History</string>
+    <string name="history_open">Past versions</string>
+    <plurals name="history_versions">
+        <item quantity="one">%d past version</item>
+        <item quantity="other">%d past versions</item>
+    </plurals>
+    <string name="history_loading">Reading past versions…</string>
+    <string name="history_load_error">The past versions couldn’t be read from the database file.</string>
+    <string name="history_changed_error">This entry’s history was changed elsewhere since it was shown. Close it and open it again to see it as it is now.</string>
+    <string name="history_current">Current version</string>
+    <string name="history_unknown_time">Date not recorded</string>
+    <string name="history_empty">This entry has no past versions.</string>
+    <string name="history_version_subtitle">Version from %1$s</string>
+    <string name="history_restore_action">Restore this version</string>
+    <string name="history_restore_title">Restore this version?</string>
+    <string name="history_restore_message">“%1$s” gets this version’s fields and attachments back. What it holds now is kept in its history.</string>
+    <string name="history_restore_confirm">Restore</string>
+    <string name="history_restoring">Restoring…</string>
+    <string name="history_delete_action">Delete this version</string>
+    <string name="history_delete_title">Delete this version?</string>
+    <string name="history_delete_message">The version from %1$s will be deleted for good. This can’t be undone.</string>
+    <string name="history_delete_confirm">Delete</string>
+    <string name="history_deleting">Deleting…</string>
+    <string name="history_delete_all_action">Delete all</string>
+    <string name="history_delete_all_title">Delete all past versions?</string>
+    <plurals name="history_delete_all_message">
+        <item quantity="one">The %1$d past version of “%2$s” will be deleted for good. The entry itself stays as it is. This can’t be undone.</item>
+        <item quantity="other">All %1$d past versions of “%2$s” will be deleted for good. The entry itself stays as it is. This can’t be undone.</item>
+    </plurals>
+    <string name="history_delete_all_confirm">Delete all</string>
     <string name="autofill_offer">Fill with KeeBerry</string>
     <string name="autofill_for">For %1$s</string>
     <string name="autofill_choose_database">Choose a database</string>

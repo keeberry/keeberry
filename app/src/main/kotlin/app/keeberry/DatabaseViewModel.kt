@@ -33,6 +33,10 @@ import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseGroup
 import app.keeberry.kdbx.EntryField
+import app.keeberry.kdbx.EntryHistory
+import app.keeberry.kdbx.HistoryChangedException
+import app.keeberry.kdbx.PastVersion
+import app.keeberry.kdbx.VersionKey
 import app.keeberry.kdbx.EntryMissingException
 import app.keeberry.kdbx.GroupMissingException
 import app.keeberry.kdbx.KdbxKey
@@ -126,10 +130,38 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     var attachmentToView by mutableStateOf<SharedAttachment?>(null)
     /** The entry, by key, that the file picker is choosing a file to attach to. */
     var attachingTo: String? = null
-    /** The attachment, by its entry's key and its name, that a file picker is choosing a file to save it to. */
-    var savingAttachment: Pair<String, String>? = null
+    /** The attachment that a file picker is choosing a file to save it to. */
+    var savingAttachment: AttachmentRef? = null
 
     class SharedAttachment(val uri: Uri, val type: String)
+
+    /** The attachment [name] of the entry [entryKey], or of its past [version]. */
+    class AttachmentRef(val entryKey: String, val name: String, val version: VersionKey? = null)
+
+    /**
+     * The past versions of the entry [entryKey], shown over the entries. [editable] says whether they
+     * can be restored or deleted: the database can be changed, and the entry isn't in the recycle bin.
+     */
+    class HistoryView(val entryKey: String, val editable: Boolean) {
+        /** The versions, once they're read from the file. */
+        var history by mutableStateOf<EntryHistory?>(null)
+            internal set
+        /** Why they couldn't be read. */
+        var error by mutableStateOf<Int?>(null)
+            internal set
+        /** The version being looked at, if one is. */
+        var shown by mutableStateOf<PastVersion?>(null)
+
+        internal fun clear() {
+            shown = null
+            history?.clear()
+            history = null
+        }
+    }
+
+    /** The open history of an entry, if any. */
+    var historyView by mutableStateOf<HistoryView?>(null)
+        private set
     /** The open change-master-key form, if any. */
     var keyChange by mutableStateOf<MasterKeyChange?>(null)
         private set
@@ -538,24 +570,25 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     }
 
     /** The entry with [key], in the list or in the recycle bin. */
-    private fun entryFor(key: String): DatabaseEntry? =
+    fun entryFor(key: String): DatabaseEntry? =
         database?.let { database -> database.entries.firstOrNull { it.key == key } ?: database.binned.firstOrNull { it.key == key } }
 
     /**
      * Reads the attachment [name] of the entry [entryKey] from the file and hands it to another app to
      * open. It's served from memory, and wiped when the database locks.
      */
-    fun openAttachment(entryKey: String, name: String) = withAttachment(entryKey, name, { it }) { content ->
+    fun openAttachment(entryKey: String, name: String, version: VersionKey? = null) =
+        withAttachment(AttachmentRef(entryKey, name, version), { it }) { content ->
         val app = getApplication<Application>()
         attachmentToView = SharedAttachment(AttachmentProvider.share(app, name, content), AttachmentProvider.typeOf(name))
     }
 
     /** Writes the attachment the file picker was choosing a file for to [target]. */
     fun saveAttachment(target: Uri) {
-        val (entryKey, name) = savingAttachment ?: return
+        val attachment = savingAttachment ?: return
         savingAttachment = null
         val app = getApplication<Application>()
-        withAttachment(entryKey, name, { content ->
+        withAttachment(attachment, { content ->
             try {
                 app.writeDocument(target, content)
             } catch (_: IOException) {
@@ -572,21 +605,21 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     private class TargetException : IOException()
 
     /**
-     * Reads the attachment [name] of the entry [entryKey] from the file, as it is now, and passes it to
-     * [work] on a worker, then what that returns to [done]. One attachment is read at a time.
+     * Reads [attachment] from the file, as it is now, and passes it to [work] on a worker, then what
+     * that returns to [done]. One attachment is read at a time.
      */
-    private fun <T> withAttachment(entryKey: String, name: String, work: (ByteArray) -> T, done: (T) -> Unit) {
+    private fun <T> withAttachment(attachment: AttachmentRef, work: (ByteArray) -> T, done: (T) -> Unit) {
         val database = database ?: return
         val uri = databaseUri ?: return
         if (loadingAttachment) return
-        val uuid = entryFor(entryKey)?.uuid?.copyOf() ?: return
+        val uuid = entryFor(attachment.entryKey)?.uuid?.copyOf() ?: return
         val key = database.key?.copy() ?: return
         loadingAttachment = true
         attachmentMessage = null
         viewModelScope.launch {
             val result = onWorker {
                 val content = try {
-                    KdbxSaver().attachment(readFile(uri), key, uuid, name)
+                    KdbxSaver().attachment(readFile(uri), key, uuid, attachment.name, attachment.version)
                 } finally {
                     key.close()
                 }
@@ -600,7 +633,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
             }
             result.onSuccess(done).onFailure { error ->
                 attachmentMessage = when (error) {
-                    is AttachmentMissingException, is EntryMissingException -> R.string.attachment_missing_error
+                    is AttachmentMissingException, is EntryMissingException, is HistoryChangedException -> R.string.attachment_missing_error
                     is TargetException -> R.string.attachment_save_error
                     else -> R.string.attachment_open_error
                 }
@@ -643,6 +676,104 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         changeFile(R.string.attachment_missing_error, { current, key -> edit(current, key) { detach(it, uuid, name) } }) { reopened ->
             reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.attachments?.none { it.name == name } == true
         }
+    }
+
+    /**
+     * Shows the past versions of the entry [entryKey], read from the file as it is now. They're kept
+     * in memory only while they're shown.
+     */
+    fun openHistory(entryKey: String) {
+        val database = database ?: return
+        val uri = databaseUri ?: return
+        if (historyView != null || editor != null) return
+        val entry = entryFor(entryKey) ?: return
+        val uuid = entry.uuid?.copyOf() ?: return
+        val key = database.key?.copy() ?: return
+        val view = HistoryView(entryKey, editable = canEdit && database.entries.any { it === entry })
+        historyView = view
+        viewModelScope.launch {
+            val result = onWorker {
+                try {
+                    KdbxSaver().history(readFile(uri), key, uuid)
+                } finally {
+                    key.close()
+                }
+            }
+            // Closed or locked meanwhile: what was read isn't shown.
+            if (historyView !== view) {
+                result.getOrNull()?.clear()
+                return@launch
+            }
+            result.onSuccess { view.history = it }.onFailure { error ->
+                view.error = when (error) {
+                    is EntryMissingException -> R.string.entry_save_missing_error
+                    is KdbxException -> if (error.failure == KdbxFailure.LIMIT || error.failure == KdbxFailure.MEMORY) {
+                        R.string.entry_save_limit_error
+                    } else R.string.history_load_error
+                    else -> R.string.history_load_error
+                }
+            }
+        }
+    }
+
+    /** Closes the history, wiping the versions it read. */
+    fun closeHistory() {
+        val view = historyView ?: return
+        if (changing) return
+        historyView = null
+        view.clear()
+        changeError = null
+    }
+
+    /**
+     * Puts the version the history shows back in its entry. What the entry holds now is kept in its
+     * history, as an edit keeps it, and the history closes on the restored entry.
+     */
+    fun restoreVersion() {
+        val view = historyView?.takeIf { it.editable } ?: return
+        val version = view.shown ?: return
+        val uuid = entryFor(view.entryKey)?.uuid?.copyOf() ?: return
+        val fields = version.entry.fields.map { it.name to it.text() }
+        val attachments = version.entry.attachments.map { it.name }
+        changeFile(R.string.entry_save_missing_error, { current, key -> edit(current, key) { restoreVersion(it, uuid, version.key) } }, { saved ->
+            if (saved && historyView === view) closeHistory()
+        }) { reopened ->
+            val entry = reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }
+            entry != null && entry.fields.map { it.name to it.text() } == fields && entry.attachments.map { it.name } == attachments
+        }
+    }
+
+    /** Deletes the version the history shows for good, and goes back to the list of versions. */
+    fun deleteVersion() {
+        val view = historyView?.takeIf { it.editable } ?: return
+        val version = view.shown ?: return
+        val history = view.history ?: return
+        val uuid = entryFor(view.entryKey)?.uuid?.copyOf() ?: return
+        val remaining = history.versions.size - 1
+        changeFile(R.string.entry_save_missing_error, { current, key -> edit(current, key) { deleteVersion(it, uuid, version.key) } }, { saved ->
+            if (!saved || historyView !== view) return@changeFile
+            // The file now holds the others, each a place earlier past the deleted one.
+            val left = history.versions.filter { it !== version }.mapIndexed { index, past ->
+                PastVersion(past.entry, past.modified, VersionKey(index, past.key.stamp))
+            }
+            view.shown = null
+            version.entry.clear()
+            view.history = EntryHistory(history.modified, left)
+        }) { reopened -> reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.history == remaining }
+    }
+
+    /** Deletes every past version of the history's entry for good, if it still has just the ones shown. */
+    fun deleteHistory() {
+        val view = historyView?.takeIf { it.editable } ?: return
+        val history = view.history ?: return
+        val uuid = entryFor(view.entryKey)?.uuid?.copyOf() ?: return
+        val expected = history.versions.map { it.key.stamp }
+        changeFile(R.string.entry_save_missing_error, { current, key -> edit(current, key) { deleteHistory(it, uuid, expected) } }, { saved ->
+            if (!saved || historyView !== view) return@changeFile
+            view.shown = null
+            history.clear()
+            view.history = EntryHistory(history.modified, emptyList())
+        }) { reopened -> reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.history == 0 }
     }
 
     /** The content of [source], up to [MAX_ATTACHMENT_BYTES]. */
@@ -1198,6 +1329,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         is SecurityException -> R.string.entry_save_permission_error
         is EntryMissingException, is BinChangedException -> missing
         is AttachmentMissingException -> R.string.attachment_missing_error
+        is HistoryChangedException -> R.string.history_changed_error
         is GroupMissingException -> R.string.entry_save_group_error
         is KdbxException -> when (error.failure) {
             KdbxFailure.CREDENTIALS -> R.string.entry_save_credentials_error
@@ -1244,6 +1376,8 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         attachmentToView = null
         attachingTo = null
         savingAttachment = null
+        historyView?.clear()
+        historyView = null
         // Attachments opened in other apps stop being served.
         AttachmentProvider.clear()
         database?.close()

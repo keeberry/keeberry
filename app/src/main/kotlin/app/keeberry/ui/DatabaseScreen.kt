@@ -133,6 +133,7 @@ import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseAttachment
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseField
+import app.keeberry.kdbx.VersionKey
 
 /** What the unlock form shows and holds, kept apart from where it comes from so previews can supply it. */
 internal class UnlockState(
@@ -182,12 +183,15 @@ internal class BrowserState(
     val attachmentMessage: Int? = null,
 )
 
-/** What an entry's attachments can ask for, each naming the entry by its key. */
+/**
+ * What an entry's attachments can ask for, each naming the entry by its key. Opening and saving also
+ * name the past version the attachment belongs to, or null for the entry as it is.
+ */
 internal class AttachmentActions(
     /** Opens the attachment in another app. */
-    val onOpen: (entryKey: String, name: String) -> Unit = { _, _ -> },
+    val onOpen: (entryKey: String, name: String, version: VersionKey?) -> Unit = { _, _, _ -> },
     /** Saves the attachment to a file the user chooses. */
-    val onSave: (entryKey: String, name: String) -> Unit = { _, _ -> },
+    val onSave: (entryKey: String, name: String, version: VersionKey?) -> Unit = { _, _, _ -> },
     /** Attaches a file the user chooses. */
     val onAdd: (entryKey: String) -> Unit = {},
     val onRemove: (entryKey: String, name: String) -> Unit = { _, _ -> },
@@ -240,6 +244,9 @@ internal fun DatabaseScreen(
     onNextOtp: (Int) -> Unit = {},
     onCancelOtp: () -> Unit = {},
     attachmentActions: AttachmentActions = AttachmentActions(),
+    /** The past versions of an entry, shown over the entries while they're open. */
+    history: HistoryState? = null,
+    historyActions: HistoryActions = HistoryActions(),
 ) {
     // The list and the open entry keep their place while the entry form or the recycle bin covers them.
     val browserState = rememberSaveableStateHolder()
@@ -247,7 +254,7 @@ internal fun DatabaseScreen(
         val actions = BrowserActions(
             onBack, onLock, onSavedEntryShown, onNewEntry, onEditEntry, onDeleteEntry, onRestoreEntry, onEmptyBin, onDismissChange,
             onShowBin, keyActions.onStart, settingsActions.onOpen, groupActions, onNextOtp,
-            browser.pendingOtp.takeIf { browser.canEdit }, onCancelOtp, attachmentActions,
+            browser.pendingOtp.takeIf { browser.canEdit }, onCancelOtp, attachmentActions, historyActions.onOpen,
         )
         // The bin starts at its list each time it opens.
         LaunchedEffect(browser.showingBin) { if (!browser.showingBin) browserState.removeState("bin") }
@@ -259,6 +266,7 @@ internal fun DatabaseScreen(
             )
             keyChange != null -> ChangeMasterKeyScreen(keyChange, keyActions)
             editor != null -> EntryEditorScreen(editor, onSave = onSaveEntry, onDiscard = onDiscardEntry)
+            history != null -> HistoryScreen(history, browser, historyActions, attachmentActions, onLock, onDismissChange)
             browser.showingBin -> browserState.SaveableStateProvider("bin") {
                 // Registered before the panes' own, so going back from an open entry still closes it first.
                 BackHandler { onShowBin(false) }
@@ -365,7 +373,7 @@ internal fun BackButton(onClick: () -> Unit) {
 }
 
 @Composable
-private fun LockButton(onClick: () -> Unit) {
+internal fun LockButton(onClick: () -> Unit) {
     TextButton(onClick, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.database_lock)) }
 }
 
@@ -399,6 +407,8 @@ private class BrowserActions(
     val pendingOtp: String?,
     val onCancelOtp: () -> Unit,
     val attachments: AttachmentActions,
+    /** Shows the past versions of an entry, by its key. */
+    val onOpenHistory: (String) -> Unit,
 )
 
 /** An item of the more-options menu. */
@@ -725,11 +735,12 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                             attachments = AttachmentsState(
                                 list = entry.attachments,
                                 loading = state.loadingAttachment,
-                                onOpen = entryKey?.let { key -> { name: String -> actions.attachments.onOpen(key, name) } },
-                                onSave = entryKey?.let { key -> { name: String -> actions.attachments.onSave(key, name) } },
+                                onOpen = entryKey?.let { key -> { name: String -> actions.attachments.onOpen(key, name, null) } },
+                                onSave = entryKey?.let { key -> { name: String -> actions.attachments.onSave(key, name, null) } },
                                 onAdd = if (changeable && !bin && entryKey != null) { { actions.attachments.onAdd(entryKey) } } else null,
                                 onRemove = if (changeable && !bin) { { name: String -> confirmingRemoval = name } } else null,
                             ),
+                            onHistory = entryKey?.takeIf { entry.history > 0 }?.let { key -> { actions.onOpenHistory(key) } },
                         )
                         val title = titleOf(entry)
                         val dismiss = {
@@ -817,7 +828,7 @@ private class GroupRow(val key: String, val name: String, val entries: Int, val 
  * scroll under the transparent navigation bar rather than stopping above it.
  */
 @Composable
-private fun PaddingValues.withoutBottom(): PaddingValues {
+internal fun PaddingValues.withoutBottom(): PaddingValues {
     val direction = LocalLayoutDirection.current
     return PaddingValues(start = calculateStartPadding(direction), top = calculateTopPadding(), end = calculateEndPadding(direction))
 }
@@ -1181,7 +1192,7 @@ private fun EntryItems(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun EntryDetails(
+internal fun EntryDetails(
     entry: DatabaseEntry,
     onBack: (() -> Unit)?,
     onLock: (() -> Unit)?,
@@ -1194,6 +1205,11 @@ private fun EntryDetails(
     changing: Boolean = false,
     changeError: Int? = null,
     attachments: AttachmentsState = AttachmentsState(entry.attachments),
+    /** Shows the entry's past versions, when it has some. */
+    onHistory: (() -> Unit)? = null,
+    /** Under the title: the group by default, or what a past version is. */
+    subtitle: String? = entry.group.ifEmpty { null },
+    restoreLabel: Int = R.string.entry_restore_action,
 ) {
     // The one-time password, if the entry has one KeeBerry can read, shows as a live code in place
     // of the fields that store it, right after the password.
@@ -1215,9 +1231,7 @@ private fun EntryDetails(
         topBar = {
             MediumFlexibleTopAppBar(
                 title = { Text(titleOf(entry), maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                subtitle = if (entry.group.isEmpty()) null else {
-                    { Text(entry.group, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                },
+                subtitle = subtitle?.let { text -> { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
                 navigationIcon = { onBack?.let { BackButton(it) } },
                 actions = {
                     onEdit?.let {
@@ -1229,7 +1243,7 @@ private fun EntryDetails(
                         }
                     }
                     onRestore?.let {
-                        val restore = stringResource(R.string.entry_restore_action)
+                        val restore = stringResource(restoreLabel)
                         WithTooltip(restore) {
                             IconButton(it, shapes = IconButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.RESTORE_ENTRY)) {
                                 Icon(painterResource(R.drawable.ic_restore), restore)
@@ -1268,8 +1282,36 @@ private fun EntryDetails(
                 FieldItem(field, ListItemDefaults.segmentedShapes(at, count))
             }
             attachmentItems(attachments, changing)
+            onHistory?.let { historyItem(entry.history, it) }
         }
     }
+}
+
+/** The entry's history: how many past versions it has, which [onOpen] shows. */
+private fun LazyListScope.historyItem(count: Int, onOpen: () -> Unit) {
+    item(key = "history heading") { SectionHeading(R.string.history) }
+    item(key = "history") {
+        SegmentedListItem(
+            onClick = onOpen,
+            shapes = ListItemDefaults.segmentedShapes(0, 1),
+            colors = segmentedListColors(),
+            modifier = Modifier.testTag(TestTags.OPEN_HISTORY),
+            leadingContent = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
+            trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+            supportingContent = { Text(pluralStringResource(R.plurals.history_versions, count, count)) },
+        ) { Text(stringResource(R.string.history_open)) }
+    }
+}
+
+/** A heading over a section of an entry's details. */
+@Composable
+private fun SectionHeading(text: Int) {
+    Text(
+        stringResource(text),
+        Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 /**
@@ -1291,14 +1333,7 @@ private fun LazyListScope.attachmentItems(state: AttachmentsState, changing: Boo
     val list = state.list
     val onAdd = state.onAdd
     if (list.isEmpty() && onAdd == null) return
-    item(key = "attachments heading") {
-        Text(
-            stringResource(R.string.attachments),
-            Modifier.padding(start = 16.dp, top = 24.dp, bottom = 8.dp).semantics { heading() },
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-    }
+    item(key = "attachments heading") { SectionHeading(R.string.attachments) }
     val keys = uniqueKeys(list.map { it.name })
     itemsIndexed(list, key = { index, _ -> "attachment " + keys[index] }) { index, attachment ->
         AttachmentItem(attachment, ListItemDefaults.segmentedShapes(index, list.size), state)
@@ -1380,7 +1415,7 @@ private fun AttachmentItem(attachment: DatabaseAttachment, shapes: ListItemShape
  * does. Once the entry has left the list, the details close and the dialog with them.
  */
 @Composable
-private fun ChangeDialog(
+internal fun ChangeDialog(
     title: Int,
     message: String,
     confirm: Int,

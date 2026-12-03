@@ -57,7 +57,8 @@ internal class Database(
 /**
  * [uuid] is null only for an entry stored without a valid one, which can't be edited. [group] is the
  * path of the group it's in, and [groupUuid] that group's UUID, if it has a valid one. [attachments]
- * name its files, whose content stays in the file until one is opened.
+ * name its files, whose content stays in the file until one is opened. [history] counts its past
+ * versions, which also stay in the file until they're asked for.
  */
 internal class DatabaseEntry(
     val group: String,
@@ -65,6 +66,7 @@ internal class DatabaseEntry(
     val uuid: ByteArray? = null,
     val groupUuid: ByteArray? = null,
     val attachments: List<DatabaseAttachment> = emptyList(),
+    val history: Int = 0,
 ) {
     val title: String get() = fields.firstOrNull { it.name == "Title" }?.text().orEmpty()
 
@@ -102,6 +104,23 @@ internal class BinnedGroup(val uuid: ByteArray, val name: String, val entries: I
  * attachment is unpacked, as for a compressed KDBX 3 attachment.
  */
 internal class DatabaseAttachment(val name: String, val size: Long?)
+
+/**
+ * An entry's past versions, oldest first as KeePass stores them, and when the entry itself was last
+ * changed. Times are in milliseconds, or null when the file doesn't say.
+ */
+internal class EntryHistory(val modified: Long?, val versions: List<PastVersion>) {
+    fun clear() = versions.forEach { it.entry.clear() }
+}
+
+/** One past version of an entry, which [key] names for a change. */
+internal class PastVersion(val entry: DatabaseEntry, val modified: Long?, val key: VersionKey)
+
+/**
+ * Names a past version by its place in the entry's history and the modification time it was stored
+ * with, so a change made after another app changed the history doesn't reach the wrong version.
+ */
+internal class VersionKey(val index: Int, val stamp: String)
 
 internal class DatabaseField(val name: String, private val bytes: ByteArray, val protected: Boolean) {
     val sensitive: Boolean = protected || name == "Password"

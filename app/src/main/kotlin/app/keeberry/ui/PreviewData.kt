@@ -30,6 +30,7 @@ internal fun previewDatabase(entries: Boolean = true) = Database(
             field("Recovery code", "4821-9930-1174", protected = true),
             field("Customer number", "00731942"),
             attachments = listOf(DatabaseAttachment("Statement 2026-11.pdf", 184_320), DatabaseAttachment("Card terms.txt", 3_100)),
+            history = 3,
         ),
         entry(3, "Personal", "Wi-Fi", "home", ""),
         entry(4, "Personal / Shopping", "Online store", "alex@example.com", "https://shop.example.com"),
@@ -64,6 +65,7 @@ private fun entry(
     url: String,
     vararg extra: DatabaseField,
     attachments: List<DatabaseAttachment> = emptyList(),
+    history: Int = 0,
 ) =
     DatabaseEntry(
         group,
@@ -77,4 +79,5 @@ private fun entry(
         uuid = ByteArray(16) { id.toByte() },
         groupUuid = groupUuid(group),
         attachments = attachments,
+        history = history,
     )

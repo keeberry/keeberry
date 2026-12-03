@@ -23,7 +23,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import app.keeberry.autofill.AutofillSetup
+import app.keeberry.kdbx.VersionKey
 import app.keeberry.ui.AttachmentActions
+import app.keeberry.ui.HistoryActions
+import app.keeberry.ui.HistoryState
 import app.keeberry.ui.BrowserState
 import app.keeberry.ui.DeviceUnlockState
 import app.keeberry.ui.GroupActions
@@ -230,6 +233,17 @@ class DatabaseActivity : ThemedActivity() {
                         },
                         onAutofillChange = ::changeAutofill,
                     ),
+                    history = model.historyView?.let { view ->
+                        model.entryFor(view.entryKey)?.let { entry -> HistoryState(entry, view.history, view.error, view.shown, view.editable) }
+                    },
+                    historyActions = HistoryActions(
+                        onOpen = model::openHistory,
+                        onClose = model::closeHistory,
+                        onShow = { version -> model.historyView?.shown = version },
+                        onRestore = model::restoreVersion,
+                        onDelete = model::deleteVersion,
+                        onDeleteAll = model::deleteHistory,
+                    ),
                     attachmentActions = AttachmentActions(
                         onOpen = model::openAttachment,
                         onSave = ::chooseAttachmentTarget,
@@ -261,8 +275,8 @@ class DatabaseActivity : ThemedActivity() {
         launchPicker(pickAttachment, intent) { model.attachingTo = null }
     }
 
-    private fun chooseAttachmentTarget(entryKey: String, name: String) {
-        model.savingAttachment = entryKey to name
+    private fun chooseAttachmentTarget(entryKey: String, name: String, version: VersionKey?) {
+        model.savingAttachment = DatabaseViewModel.AttachmentRef(entryKey, name, version)
         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType(AttachmentProvider.typeOf(name))

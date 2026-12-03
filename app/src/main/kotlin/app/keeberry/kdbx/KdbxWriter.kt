@@ -356,6 +356,19 @@ internal fun isoTime(millis: Long): String = java.time.Instant.ofEpochSecond(Mat
 /** [millis] as a time in a document with [header], in its version's format. */
 internal fun documentTime(header: KdbxHeader, millis: Long): String = if (header.major == 3) isoTime(millis) else kdbxTime(millis)
 
+/**
+ * A time as a document stores it, in milliseconds: ISO 8601 text, which KDBX 3 uses and KDBX 4 files
+ * from older apps sometimes keep, or KDBX 4's base64 count of seconds. Null if it's neither.
+ */
+internal fun parseDocumentTime(text: String): Long? {
+    val trimmed = text.trim()
+    if (trimmed.isEmpty() || trimmed.length > 64) return null
+    runCatching { return java.time.Instant.parse(trimmed).toEpochMilli() }
+    val bytes = runCatching { decodeBase64(trimmed) }.getOrNull()?.takeIf { it.size == 8 } ?: return null
+    val seconds = bytes.littleEndian().long - 62_135_596_800L
+    return runCatching { Math.multiplyExact(seconds, 1000L) }.getOrNull()
+}
+
 /** Splits the payload into KDBX 4 blocks, each authenticated by its own HMAC-SHA256 key. */
 private class KdbxBlockOutput(private val target: OutputStream, private val hmacKey: ByteArray) : OutputStream() {
     private val block = ByteArray(1024 * 1024)

@@ -381,6 +381,64 @@ class DatabaseScreenTest {
     }
 
     @Test
+    fun showsAPastVersionAndRestoresIt() = withDatabase("history-modern.kdbx") {
+        unlock()
+        compose.onNodeWithText("Renamed entry").performClick()
+        compose.onNodeWithTag(TestTags.OPEN_HISTORY).performScrollTo().performClick()
+        compose.onNodeWithTag(TestTags.HISTORY).assertIsDisplayed()
+        // The second-oldest version: alice, with the attachment KeePassXC added.
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.pastVersion(1))).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TestTags.pastVersion(1)).performScrollTo().performClick()
+        compose.onNodeWithText("alice").assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.attachment("note.txt")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.RESTORE_ENTRY).performClick()
+        compose.onNodeWithText(context.getString(R.string.history_restore_message, "Renamed entry")).assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.CONFIRM_RESTORE_VERSION).performClick()
+        // The history closes on the entry as restored.
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.HISTORY)).fetchSemanticsNodes().isEmpty() }
+        waitForText("History entry")
+        compose.onNodeWithText("alice").assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.attachment("note.txt")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.history_versions, 5, 5)).performScrollTo().assertIsDisplayed()
+        savedFile().use { database ->
+            val entry = database.entries.single { it.title == "History entry" }
+            assertEquals("alice", entry.fields.single { it.name == "UserName" }.text())
+            assertEquals(5, entry.history)
+        }
+    }
+
+    @Test
+    fun deletesAPastVersionThenTheWholeHistory() = withDatabase("history-modern.kdbx") {
+        unlock()
+        compose.onNodeWithText("Renamed entry").performClick()
+        compose.onNodeWithTag(TestTags.OPEN_HISTORY).performScrollTo().performClick()
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.pastVersion(0))).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag(TestTags.pastVersion(0)).performScrollTo().performClick()
+        compose.onNodeWithTag(TestTags.DELETE_ENTRY).performClick()
+        compose.onNodeWithTag(TestTags.CONFIRM_DELETE_VERSION).performClick()
+        // Back at the list, which has one version fewer.
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.pastVersion(3))).fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithTag(TestTags.pastVersion(2)).performScrollTo().assertIsDisplayed()
+        savedFile().use { database -> assertEquals(3, database.entries.single { it.title == "Renamed entry" }.history) }
+        compose.onNodeWithTag(TestTags.DELETE_HISTORY).performClick()
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.history_delete_all_message, 3, 3, "Renamed entry"))
+            .assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.CONFIRM_DELETE_HISTORY).performClick()
+        waitForText(context.getString(R.string.history_empty))
+        compose.onNodeWithTag(TestTags.CONFIRM_DELETE_HISTORY).assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.DELETE_HISTORY).assertDoesNotExist()
+        savedFile().use { database ->
+            val entry = database.entries.single { it.title == "Renamed entry" }
+            assertEquals(0, entry.history)
+            assertEquals("bob", entry.fields.single { it.name == "UserName" }.text())
+        }
+        // Going back leaves an entry with nothing to show in its history.
+        Espresso.pressBack()
+        compose.onNodeWithTag(TestTags.HISTORY).assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.OPEN_HISTORY).assertDoesNotExist()
+    }
+
+    @Test
     fun deletesAnEntryIntoTheRecycleBin() = withDatabase {
         unlock()
         compose.onNodeWithText("Sample entry").performClick()
