@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -241,7 +242,7 @@ private fun LockTimeoutScreen(timeout: Int, onBack: () -> Unit, onChange: (Int) 
         item {
             Text(
                 stringResource(R.string.lock_timeout_note),
-                Modifier.widthIn(max = 640.dp).fillMaxWidth().padding(horizontal = 8.dp),
+                Modifier.widthIn(max = SETTINGS_WIDTH).fillMaxWidth().padding(horizontal = 8.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -249,37 +250,49 @@ private fun LockTimeoutScreen(timeout: Int, onBack: () -> Unit, onChange: (Int) 
     }
 }
 
-/** A settings page: a large app bar that collapses as the list under it scrolls. */
+/** How wide a settings group gets: wider windows centre the groups at this width. */
+private val SETTINGS_WIDTH = 640.dp
+
+/**
+ * A settings page: a large app bar that collapses as the list under it scrolls. In a window wide
+ * enough to centre the groups, the large title moves in to start where they do; collapsed, it sits by
+ * the back button again.
+ */
 @Composable
 private fun SettingsScaffold(title: Int, onBack: () -> Unit, modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
     BackHandler(onBack = onBack)
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val direction = LocalLayoutDirection.current
     val background = MaterialTheme.colorScheme.surfaceContainer
-    Scaffold(
-        Modifier.nestedScroll(scroll.nestedScrollConnection),
-        topBar = {
-            LargeFlexibleTopAppBar(
-                title = { Text(stringResource(title)) },
-                navigationIcon = { BackButton(onBack) },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = background, scrolledContainerColor = background),
-                scrollBehavior = scroll,
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = maxWidth
+        Scaffold(
+            Modifier.nestedScroll(scroll.nestedScrollConnection),
+            topBar = {
+                LargeFlexibleTopAppBar(
+                    title = {
+                        Text(stringResource(title), Modifier.padding(start = largeTitleIndent(width, SETTINGS_WIDTH, scroll.state.collapsedFraction)))
+                    },
+                    navigationIcon = { BackButton(onBack) },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = background, scrolledContainerColor = background),
+                    scrollBehavior = scroll,
+                )
+            },
+            containerColor = background,
+        ) { padding ->
+            LazyColumn(
+                modifier.fillMaxSize().consumeWindowInsets(padding),
+                contentPadding = PaddingValues(
+                    start = padding.calculateStartPadding(direction) + 16.dp,
+                    top = padding.calculateTopPadding() + 8.dp,
+                    end = padding.calculateEndPadding(direction) + 16.dp,
+                    bottom = padding.calculateBottomPadding() + 16.dp,
+                ),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                content = content,
             )
-        },
-        containerColor = background,
-    ) { padding ->
-        LazyColumn(
-            modifier.fillMaxSize().consumeWindowInsets(padding),
-            contentPadding = PaddingValues(
-                start = padding.calculateStartPadding(direction) + 16.dp,
-                top = padding.calculateTopPadding() + 8.dp,
-                end = padding.calculateEndPadding(direction) + 16.dp,
-                bottom = padding.calculateBottomPadding() + 16.dp,
-            ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            content = content,
-        )
+        }
     }
 }
 
@@ -290,7 +303,7 @@ private fun SettingsScaffold(title: Int, onBack: () -> Unit, modifier: Modifier 
 @Composable
 private fun SettingsSection(title: Int?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Column(
-        modifier.widthIn(max = 640.dp).fillMaxWidth(),
+        modifier.widthIn(max = SETTINGS_WIDTH).fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
     ) {
         if (title != null) {

@@ -2,6 +2,7 @@ package app.keeberry.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -157,35 +158,38 @@ internal fun HistoryScreen(
 private fun VersionList(history: EntryHistory, padding: PaddingValues, onShow: (PastVersion) -> Unit) {
     val versions = history.versions.asReversed()
     val count = versions.size + 1
-    LazyColumn(
-        Modifier.fillMaxSize().padding(padding.withoutBottom()).consumeWindowInsets(padding),
-        contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = padding.calculateBottomPadding() + 16.dp),
-        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-    ) {
-        item(key = "current") {
-            SegmentedListItem(
-                shapes = ListItemDefaults.segmentedShapes(0, count),
-                colors = segmentedListColors(),
-                supportingContent = { Text(timeText(history.modified)) },
-            ) { Text(stringResource(R.string.history_current)) }
-        }
-        itemsIndexed(versions, key = { _, version -> version.key.index }) { index, version ->
-            SegmentedListItem(
-                onClick = { onShow(version) },
-                shapes = ListItemDefaults.segmentedShapes(index + 1, count),
-                colors = segmentedListColors(),
-                modifier = Modifier.testTag(TestTags.pastVersion(version.key.index)),
-                leadingContent = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
-                trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
-                supportingContent = { Text(titleOf(version.entry), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            ) { Text(timeText(version.modified)) }
-        }
-        if (versions.isEmpty()) {
-            item(key = "empty") {
-                Text(
-                    stringResource(R.string.history_empty),
-                    Modifier.padding(start = 16.dp, top = 24.dp, end = 16.dp),
-                )
+    BoxWithConstraints(Modifier.fillMaxSize().padding(padding.withoutBottom()).consumeWindowInsets(padding)) {
+        val side = detailsSidePadding(maxWidth)
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = side, top = 8.dp, end = side, bottom = padding.calculateBottomPadding() + 16.dp),
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+        ) {
+            item(key = "current") {
+                SegmentedListItem(
+                    shapes = ListItemDefaults.segmentedShapes(0, count),
+                    colors = segmentedListColors(),
+                    supportingContent = { Text(timeText(history.modified)) },
+                ) { Text(stringResource(R.string.history_current)) }
+            }
+            itemsIndexed(versions, key = { _, version -> version.key.index }) { index, version ->
+                SegmentedListItem(
+                    onClick = { onShow(version) },
+                    shapes = ListItemDefaults.segmentedShapes(index + 1, count),
+                    colors = segmentedListColors(),
+                    modifier = Modifier.testTag(TestTags.pastVersion(version.key.index)),
+                    leadingContent = { Icon(painterResource(R.drawable.ic_history), contentDescription = null) },
+                    trailingContent = { Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null) },
+                    supportingContent = { Text(titleOf(version.entry), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                ) { Text(timeText(version.modified)) }
+            }
+            if (versions.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        stringResource(R.string.history_empty),
+                        Modifier.padding(start = 16.dp, top = 24.dp, end = 16.dp),
+                    )
+                }
             }
         }
     }

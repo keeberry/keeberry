@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -707,7 +708,8 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                 val position = shown?.let(positions::get)
                 val entry = position?.let(entries::getOrNull)
                 if (shown == null || position == null || entry == null) {
-                    Placeholder(R.string.database_no_entry_open)
+                    // With nothing to choose, the list beside it already says it's empty.
+                    if (entries.isNotEmpty() || groupRows.isNotEmpty()) Placeholder(R.string.database_no_entry_open)
                 } else {
                     // Keyed so a newly opened entry starts with its hidden fields hidden.
                     key(shown) {
@@ -832,6 +834,37 @@ private class GroupRow(val key: String, val name: String, val entries: Int, val 
 internal fun PaddingValues.withoutBottom(): PaddingValues {
     val direction = LocalLayoutDirection.current
     return PaddingValues(start = calculateStartPadding(direction), top = calculateTopPadding(), end = calculateEndPadding(direction))
+}
+
+/**
+ * The widest an entry's details and its past versions get: about as wide as the details pane beside
+ * the list. A window wider than that, such as a tablet's when they fill it, centres them.
+ */
+private val DETAILS_MAX_WIDTH = 840.dp
+
+/**
+ * The padding at each side of a list [width] wide that keeps its content at most [DETAILS_MAX_WIDTH]
+ * and centred, and 16dp from the edges when narrower. The list itself still fills the width, so it
+ * scrolls from anywhere across it.
+ */
+internal fun detailsSidePadding(width: Dp): Dp = maxOf(16.dp, (width - DETAILS_MAX_WIDTH) / 2)
+
+/**
+ * How far in a large app bar's title moves to start where a scaffold [width] wide puts its content:
+ * at most [contentWidth] wide, centred, and 16dp from the edges when narrower. The bar shows its
+ * title twice, large and collapsed, so [collapsedFraction] takes the indent away as it collapses and
+ * the collapsed title sits by the back button.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun largeTitleIndent(width: Dp, contentWidth: Dp, collapsedFraction: Float): Dp {
+    val direction = LocalLayoutDirection.current
+    val content = ScaffoldDefaults.contentWindowInsets.asPaddingValues()
+    val start = content.calculateStartPadding(direction)
+    val room = width - start - content.calculateEndPadding(direction) - 32.dp
+    val contentStart = start + 16.dp + maxOf(0.dp, (room - contentWidth) / 2)
+    val titleStart = TopAppBarDefaults.windowInsets.asPaddingValues().calculateStartPadding(direction) + 16.dp
+    return maxOf(0.dp, contentStart - titleStart) * (1 - collapsedFraction)
 }
 
 /** How the navigator names an entry: its UUID, or its place for the rare entry without one. */
@@ -1250,64 +1283,77 @@ internal fun EntryDetails(
     val expires = entry.expires
     val count = fields.size + (if (otp != null) 1 else 0) + (if (expires != null) 1 else 0)
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    Scaffold(
-        Modifier.nestedScroll(scroll.nestedScrollConnection),
-        topBar = {
-            MediumFlexibleTopAppBar(
-                title = { Text(titleOf(entry), maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                subtitle = subtitle?.let { text -> { Text(text, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
-                navigationIcon = { onBack?.let { BackButton(it) } },
-                actions = {
-                    onEdit?.let {
-                        val edit = stringResource(R.string.entry_edit_action)
-                        WithTooltip(edit) {
-                            IconButton(it, shapes = IconButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.EDIT_ENTRY)) {
-                                Icon(painterResource(R.drawable.ic_edit), edit)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val width = maxWidth
+        Scaffold(
+            Modifier.nestedScroll(scroll.nestedScrollConnection),
+            topBar = {
+                MediumFlexibleTopAppBar(
+                    title = {
+                        val indent = largeTitleIndent(width, DETAILS_MAX_WIDTH, scroll.state.collapsedFraction)
+                        Text(titleOf(entry), Modifier.padding(start = indent), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    },
+                    subtitle = subtitle?.let { text ->
+                        {
+                            val indent = largeTitleIndent(width, DETAILS_MAX_WIDTH, scroll.state.collapsedFraction)
+                            Text(text, Modifier.padding(start = indent), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    navigationIcon = { onBack?.let { BackButton(it) } },
+                    actions = {
+                        onEdit?.let {
+                            val edit = stringResource(R.string.entry_edit_action)
+                            WithTooltip(edit) {
+                                IconButton(it, shapes = IconButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.EDIT_ENTRY)) {
+                                    Icon(painterResource(R.drawable.ic_edit), edit)
+                                }
                             }
                         }
-                    }
-                    onRestore?.let {
-                        val restore = stringResource(restoreLabel)
-                        WithTooltip(restore) {
-                            IconButton(it, shapes = IconButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.RESTORE_ENTRY)) {
-                                Icon(painterResource(R.drawable.ic_restore), restore)
+                        onRestore?.let {
+                            val restore = stringResource(restoreLabel)
+                            WithTooltip(restore) {
+                                IconButton(it, shapes = IconButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.RESTORE_ENTRY)) {
+                                    Icon(painterResource(R.drawable.ic_restore), restore)
+                                }
                             }
                         }
-                    }
-                    onDelete?.let {
-                        val delete = stringResource(deleteLabel)
-                        WithTooltip(delete) {
-                            IconButton(it, shapes = IconButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.DELETE_ENTRY)) {
-                                Icon(painterResource(R.drawable.ic_delete), delete)
+                        onDelete?.let {
+                            val delete = stringResource(deleteLabel)
+                            WithTooltip(delete) {
+                                IconButton(it, shapes = IconButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.DELETE_ENTRY)) {
+                                    Icon(painterResource(R.drawable.ic_delete), delete)
+                                }
                             }
                         }
-                    }
-                    onLock?.let { LockButton(it) }
-                },
-                scrollBehavior = scroll,
-            )
-        },
-    ) { padding ->
-        LazyColumn(
-            Modifier.fillMaxSize().padding(padding.withoutBottom()).consumeWindowInsets(padding),
-            contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = padding.calculateBottomPadding() + 16.dp),
-            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
-        ) {
-            itemsIndexed(fields.take(otpAt), key = { index, _ -> keys[index] }) { index, field ->
-                FieldItem(field, ListItemDefaults.segmentedShapes(index, count))
-            }
-            if (otp != null) {
-                item(key = "otp code") {
-                    OtpItem(otp, ListItemDefaults.segmentedShapes(otpAt, count), onNextOtp, changing, changeError.takeIf { onNextOtp != null })
+                        onLock?.let { LockButton(it) }
+                    },
+                    scrollBehavior = scroll,
+                )
+            },
+        ) { padding ->
+            val direction = LocalLayoutDirection.current
+            val side = detailsSidePadding(width - padding.calculateStartPadding(direction) - padding.calculateEndPadding(direction))
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding.withoutBottom()).consumeWindowInsets(padding),
+                contentPadding = PaddingValues(start = side, top = 8.dp, end = side, bottom = padding.calculateBottomPadding() + 16.dp),
+                verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+            ) {
+                itemsIndexed(fields.take(otpAt), key = { index, _ -> keys[index] }) { index, field ->
+                    FieldItem(field, ListItemDefaults.segmentedShapes(index, count))
                 }
+                if (otp != null) {
+                    item(key = "otp code") {
+                        OtpItem(otp, ListItemDefaults.segmentedShapes(otpAt, count), onNextOtp, changing, changeError.takeIf { onNextOtp != null })
+                    }
+                }
+                itemsIndexed(fields.drop(otpAt), key = { index, _ -> keys[otpAt + index] }) { index, field ->
+                    val at = otpAt + index + if (otp != null) 1 else 0
+                    FieldItem(field, ListItemDefaults.segmentedShapes(at, count))
+                }
+                if (expires != null) item(key = "expiry") { ExpiryItem(expires, ListItemDefaults.segmentedShapes(count - 1, count)) }
+                attachmentItems(attachments, changing)
+                onHistory?.let { historyItem(entry.history, it) }
             }
-            itemsIndexed(fields.drop(otpAt), key = { index, _ -> keys[otpAt + index] }) { index, field ->
-                val at = otpAt + index + if (otp != null) 1 else 0
-                FieldItem(field, ListItemDefaults.segmentedShapes(at, count))
-            }
-            if (expires != null) item(key = "expiry") { ExpiryItem(expires, ListItemDefaults.segmentedShapes(count - 1, count)) }
-            attachmentItems(attachments, changing)
-            onHistory?.let { historyItem(entry.history, it) }
         }
     }
 }
