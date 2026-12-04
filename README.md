@@ -59,6 +59,9 @@ running Android 9 or later.
 - Keeps an entry's past versions, as KeePass and KeePassXC do, and shows them with when each was
   saved. You can look at a past version, open its attachments, restore it or delete it, or delete
   the whole history. Restoring keeps the version it replaces in the history
+- Sets an expiry date and time on an entry, or turns it off, as KeePass and KeePassXC store it.
+  Expired entries are struck through in the list and marked as expired, as a reminder to change
+  their password
 - Moves deleted entries and groups to the recycle bin, where you can restore them or delete them for good
 - Remembers up to 10 recently opened databases for quick access; you choose how many in Settings
 - Fills in usernames and passwords in other apps and websites as Android's autofill service, which

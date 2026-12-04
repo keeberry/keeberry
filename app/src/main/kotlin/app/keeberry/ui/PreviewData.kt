@@ -31,8 +31,10 @@ internal fun previewDatabase(entries: Boolean = true) = Database(
             field("Customer number", "00731942"),
             attachments = listOf(DatabaseAttachment("Statement 2026-11.pdf", 184_320), DatabaseAttachment("Card terms.txt", 3_100)),
             history = 3,
+            expires = 1_893_456_000_000L,
         ),
-        entry(3, "Personal", "Wi-Fi", "home", ""),
+        // Expired, so the list marks it.
+        entry(3, "Personal", "Wi-Fi", "home", "", expires = 1_700_000_000_000L),
         entry(4, "Personal / Shopping", "Online store", "alex@example.com", "https://shop.example.com"),
         entry(5, "Personal / Social", "Photos", "alexdoe", "https://photos.example.com"),
     ),
@@ -66,6 +68,7 @@ private fun entry(
     vararg extra: DatabaseField,
     attachments: List<DatabaseAttachment> = emptyList(),
     history: Int = 0,
+    expires: Long? = null,
 ) =
     DatabaseEntry(
         group,
@@ -80,4 +83,5 @@ private fun entry(
         groupUuid = groupUuid(group),
         attachments = attachments,
         history = history,
+        expires = expires,
     )

@@ -282,6 +282,9 @@ private class TreeBuilder(private val decrypt: ((ByteArray) -> Unit)?) : StrictX
 /** A value to store in an entry. [value] is UTF-8, which the caller wipes. */
 internal class EntryField(val name: String, val value: ByteArray, val protected: Boolean)
 
+/** A new expiry for an entry: [time] in milliseconds, or null for one that no longer expires. */
+internal class ExpiryChange(val time: Long?)
+
 /** Thrown when the entry being edited is no longer in the database, for example deleted elsewhere. */
 internal class EntryMissingException : Exception()
 
@@ -307,9 +310,15 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
     /**
      * Stores [fields] in the entry [uuid], or in a new entry when [uuid] is null. A new entry goes in
      * [group], or in the root group when that is null; an existing one moves to [group] if it's given
-     * and the entry is elsewhere. Returns the entry's UUID.
+     * and the entry is elsewhere. [expiry], if given, changes when it expires. Returns the entry's UUID.
      */
-    fun apply(document: KdbxDocument, uuid: ByteArray?, fields: List<EntryField>, group: ByteArray? = null): ByteArray {
+    fun apply(
+        document: KdbxDocument,
+        uuid: ByteArray?,
+        fields: List<EntryField>,
+        group: ByteArray? = null,
+        expiry: ExpiryChange? = null,
+    ): ByteArray {
         val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
         val time = documentTime(document.header, now())
         if (uuid == null) {
@@ -318,6 +327,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             val created = ByteArray(16).also(random::nextBytes)
             val entry = newEntry(created, time)
             setFields(entry, fields)
+            expiry?.let { setExpiry(document, entry, it) }
             addEntry(target, entry)
             return created
         }
@@ -325,6 +335,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val entry = path.last()
         keepHistory(document, entry)
         setFields(entry, fields)
+        expiry?.let { setExpiry(document, entry, it) }
         val parent = path[path.size - 2]
         if (group != null && uuidOf(parent)?.contentEquals(group) != true) {
             val top = root.child("Group") ?: throw KdbxException(KdbxFailure.CORRUPT)
@@ -399,7 +410,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         try {
             entry.child("History")?.childrenNamed("Entry")?.forEachIndexed { index, version ->
                 val stamp = modifiedText(version)
-                val past = DatabaseEntry("", fieldsOf(version), uuid.copyOf(), null, attachmentsOf(document, version))
+                val past = DatabaseEntry("", fieldsOf(version), uuid.copyOf(), null, attachmentsOf(document, version), expires = expiresOf(version))
                 versions.add(PastVersion(past, parseDocumentTime(stamp), VersionKey(index, stamp)))
             }
         } catch (error: Throwable) {
@@ -436,10 +447,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             entry.children.addAll(historyAt, after)
             restored.children.removeAll(before + after)
             val time = documentTime(document.header, now())
-            val times = entry.child("Times") ?: XmlNode("Times").also { node ->
-                addTimes(node, time)
-                entry.children.add(entry.children.indexOfFirst { it.name == "UUID" } + 1, node)
-            }
+            val times = timesOf(entry, time)
             for (name in listOf("Expires", "ExpiryTime")) {
                 val text = restored.child("Times")?.child(name)?.text ?: continue
                 (times.child(name) ?: times.add(name)).text = text
@@ -478,6 +486,30 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
     private fun pastVersion(entry: XmlNode, version: VersionKey): XmlNode =
         entry.child("History")?.childrenNamed("Entry")?.getOrNull(version.index)?.takeIf { modifiedText(it) == version.stamp }
             ?: throw HistoryChangedException()
+
+    /** When an entry element expires, as the reader reads it. */
+    private fun expiresOf(entry: XmlNode): Long? {
+        val times = entry.child("Times") ?: return null
+        if (!documentFlag(times.child("Expires")?.text.orEmpty())) return null
+        return parseDocumentTime(times.child("ExpiryTime")?.text.orEmpty())
+    }
+
+    /**
+     * Sets when [entry] expires. One that no longer expires keeps its expiry time, as KeePass keeps it,
+     * so turning the expiry back on in another app offers the same time.
+     */
+    private fun setExpiry(document: KdbxDocument, entry: XmlNode, expiry: ExpiryChange) {
+        val times = timesOf(entry, documentTime(document.header, now()))
+        val at = expiry.time
+        if (at != null) (times.child("ExpiryTime") ?: times.add("ExpiryTime")).text = documentTime(document.header, at)
+        (times.child("Expires") ?: times.add("Expires")).text = if (at != null) "True" else "False"
+    }
+
+    /** The times of [entry], added after its UUID with every time [time] if it has none. */
+    private fun timesOf(entry: XmlNode, time: String): XmlNode = entry.child("Times") ?: XmlNode("Times").also { node ->
+        addTimes(node, time)
+        entry.children.add(entry.children.indexOfFirst { it.name == "UUID" } + 1, node)
+    }
 
     private fun modifiedText(entry: XmlNode): String = entry.child("Times")?.child("LastModificationTime")?.text?.trim().orEmpty()
 
@@ -1109,10 +1141,20 @@ internal class KdbxSaver(
         }
     }
 
-    /** Stores [fields] in entry [uuid], or in a new entry in [group] when it is null. */
-    fun save(current: ByteArray, key: KdbxKey, uuid: ByteArray?, fields: List<EntryField>, group: ByteArray? = null): Saved {
+    /**
+     * Stores [fields] in entry [uuid], or in a new entry in [group] when it is null, and changes when it
+     * expires if [expiry] is given.
+     */
+    fun save(
+        current: ByteArray,
+        key: KdbxKey,
+        uuid: ByteArray?,
+        fields: List<EntryField>,
+        group: ByteArray? = null,
+        expiry: ExpiryChange? = null,
+    ): Saved {
         var saved: ByteArray? = null
-        val bytes = rewrite(current, key) { saved = EntryEdits(random, now).apply(it, uuid, fields, group) }
+        val bytes = rewrite(current, key) { saved = EntryEdits(random, now).apply(it, uuid, fields, group, expiry) }
         return Saved(bytes, checkNotNull(saved))
     }
 

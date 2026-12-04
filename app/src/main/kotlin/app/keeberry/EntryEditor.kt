@@ -4,12 +4,14 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseGroup
 import app.keeberry.kdbx.EntryField
+import app.keeberry.kdbx.ExpiryChange
 import app.keeberry.kdbx.utf8
 
 /**
@@ -22,6 +24,7 @@ internal class EntryEditor(
     private val original: DatabaseEntry?,
     val groups: List<DatabaseGroup> = emptyList(),
     startGroup: DatabaseGroup? = null,
+    now: () -> Long = System::currentTimeMillis,
 ) {
     /** A field of the entry's own, beyond the standard ones. */
     class CustomField(name: String = "", value: String = "", protected: Boolean = false, val otp: Boolean = false) {
@@ -92,6 +95,19 @@ internal class EntryEditor(
     }
     private val initialCustom = custom.toList()
 
+    /** Whether the entry expires, at [expiryTime]. */
+    var expires by mutableStateOf(original?.expires != null)
+
+    /**
+     * When the entry expires, in milliseconds, kept while [expires] is off so turning it back on finds
+     * it again. An entry without one starts with a year from now, to the minute.
+     */
+    var expiryTime by mutableLongStateOf(original?.expires ?: (now() + 365L * DAY).let { it - it % MINUTE })
+
+    /** When the entry expires once saved, to the second as files store it, or null if it doesn't. */
+    private val expiry: Long? get() = if (expires) toSecond(expiryTime) else null
+    private val initialExpiry = original?.expires?.let(::toSecond)
+
     var saving by mutableStateOf(false)
     var error by mutableStateOf<Int?>(null)
 
@@ -100,7 +116,7 @@ internal class EntryEditor(
 
     /** Whether anything differs from what the form started with. */
     val changed: Boolean
-        get() = group !== initialGroup ||
+        get() = group !== initialGroup || expiry != initialExpiry ||
             standard.any { (name, state) -> !state.text.contentEquals(text(name)) } ||
             custom.toList() != initialCustom ||
             custom.any {
@@ -139,15 +155,22 @@ internal class EntryEditor(
         return values + custom.map { EntryField(it.name.text.toString(), utf8(it.value.text), it.protected) }
     }
 
+    /** The new expiry to store, or null if it's as the entry had it. */
+    fun expiryChange(): ExpiryChange? = if (expiry == initialExpiry) null else ExpiryChange(expiry)
+
     fun clear() {
         standard.forEach { (_, state) -> state.clearText() }
         custom.forEach(CustomField::clear)
         initialCustom.forEach(CustomField::clear)
     }
 
+    private fun toSecond(millis: Long): Long = millis - Math.floorMod(millis, 1000L)
+
     private fun text(name: String): String = original?.fields?.firstOrNull { it.name == name }?.text().orEmpty()
 
     companion object {
         val STANDARD = setOf("Title", "UserName", "Password", "URL", "Notes")
+        private const val MINUTE = 60_000L
+        private const val DAY = 24 * 60 * MINUTE
     }
 }

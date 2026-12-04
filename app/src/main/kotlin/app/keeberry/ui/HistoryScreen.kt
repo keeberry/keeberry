@@ -1,7 +1,5 @@
 package app.keeberry.ui
 
-import android.icu.text.SimpleDateFormat
-import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,8 +30,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -49,7 +45,6 @@ import app.keeberry.kdbx.DatabaseField
 import app.keeberry.kdbx.EntryHistory
 import app.keeberry.kdbx.PastVersion
 import app.keeberry.kdbx.VersionKey
-import java.util.Date
 
 /**
  * The past versions of [entry], once [history] holds them as read from the file, or why they
@@ -269,13 +264,8 @@ private fun PastVersionDetails(
  * doesn't say. Seconds tell apart versions saved moments apart, as KeePassXC's history shows them.
  */
 @Composable
-private fun timeText(millis: Long?): String {
-    if (millis == null) return stringResource(R.string.history_unknown_time)
-    val context = LocalContext.current
-    val locale = LocalConfiguration.current.locales[0]
-    val skeleton = if (DateFormat.is24HourFormat(context)) "yMMMdHms" else "yMMMdhmsa"
-    return SimpleDateFormat(DateFormat.getBestDateTimePattern(locale, skeleton), locale).format(Date(millis))
-}
+private fun timeText(millis: Long?): String =
+    if (millis == null) stringResource(R.string.history_unknown_time) else dateTimeText(millis, seconds = true)
 
 /** The preview database's bank entry, with three made-up past versions a day apart, or none yet read. */
 private fun previewHistory(loaded: Boolean = true, shown: Int? = null): Pair<HistoryState, BrowserState> {

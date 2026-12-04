@@ -11,6 +11,8 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -38,6 +40,7 @@ import app.keeberry.kdbx.XmlNode
 import app.keeberry.kdbx.NativeArgon2
 import app.keeberry.ui.TestTags
 import java.io.File
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -509,6 +512,55 @@ class DatabaseScreenTest {
         savedFile().use { database ->
             assertTrue(database.binned.isEmpty())
             assertEquals(listOf("Live entry", "Work entry"), database.entries.map { it.title }.sorted())
+        }
+    }
+
+    @Test
+    fun marksAnExpiredEntryAndTurnsItsExpiryOff() = withDatabase("expiry-legacy.kdbx") {
+        unlock()
+        // KeePassXC set "Sample entry" to expire in 2020 and "Second entry" in 2099.
+        val expired = context.getString(R.string.expiry_expired)
+        compose.onAllNodes(hasText(expired)).assertCountEquals(1)
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNode(hasTestTag(TestTags.ENTRY_EXPIRY) and hasText(expired)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        compose.onNodeWithTag(TestTags.EXPIRES).performScrollTo().assertIsOn()
+        compose.onNodeWithText(context.getString(R.string.expiry_in_past)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.EXPIRES).performClick()
+        compose.onNodeWithTag(TestTags.EXPIRY_DATE).assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        compose.onNodeWithTag(TestTags.ENTRY_EXPIRY).assertDoesNotExist()
+        compose.onAllNodes(hasText(expired)).assertCountEquals(0)
+        savedFile().use { database ->
+            assertNull(database.entries.single { it.title == "Sample entry" }.expires)
+            assertEquals(Instant.parse("2099-01-01T00:00:00Z").toEpochMilli(), database.entries.single { it.title == "Second entry" }.expires)
+        }
+    }
+
+    @Test
+    fun setsAnExpiryWithTheDateAndTimePickers() = withDatabase {
+        unlock()
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNodeWithTag(TestTags.ENTRY_EXPIRY).assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        val before = System.currentTimeMillis()
+        compose.onNodeWithTag(TestTags.EXPIRES).performScrollTo().assertIsOff().performClick()
+        // Each picker, confirmed as it opens, keeps the day and time the form had: a year from now.
+        compose.onNodeWithTag(TestTags.EXPIRY_DATE).performScrollTo().performClick()
+        compose.onNodeWithText(context.getString(R.string.expiry_pick)).performClick()
+        compose.onNodeWithTag(TestTags.EXPIRY_TIME).performClick()
+        compose.onNodeWithText(context.getString(R.string.expiry_pick)).performClick()
+        compose.onNodeWithText(context.getString(R.string.expiry_in_past)).assertDoesNotExist()
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        compose.onNode(hasTestTag(TestTags.ENTRY_EXPIRY) and hasText(context.getString(R.string.expiry_expires)))
+            .performScrollTo().assertIsDisplayed()
+        savedFile().use { database ->
+            val expires = checkNotNull(database.entries.single { it.title == "Sample entry" }.expires)
+            val year = 365L * 24 * 60 * 60 * 1000
+            assertTrue(expires in before + year - 60_000..System.currentTimeMillis() + year)
+            assertEquals(0L, expires % 60_000)
         }
     }
 

@@ -34,6 +34,7 @@ import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseGroup
 import app.keeberry.kdbx.EntryField
 import app.keeberry.kdbx.EntryHistory
+import app.keeberry.kdbx.ExpiryChange
 import app.keeberry.kdbx.HistoryChangedException
 import app.keeberry.kdbx.PastVersion
 import app.keeberry.kdbx.VersionKey
@@ -892,12 +893,13 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         val fields = form.fields()
         // An existing entry moves only if its group was changed.
         val group = if (form.isNew || form.groupChanged) form.group else null
+        val expiry = form.expiryChange()
         form.saving = true
         // The save always runs to the end, so a lock or a closed screen can't leave the file half written.
         saveJob = viewModelScope.launch {
             val result = onWorker {
                 try {
-                    saveOnWorker(uri, key, form.uuid, fields, group)
+                    saveOnWorker(uri, key, form.uuid, fields, group, expiry)
                 } finally {
                     fields.forEach { it.value.fill(0) }
                     key.close()
@@ -927,10 +929,11 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         uuid: ByteArray?,
         fields: List<EntryField>,
         group: DatabaseGroup?,
+        expiry: ExpiryChange?,
     ): Saved {
         val saver = KdbxSaver()
         val current = readFile(uri)
-        val saved = saver.save(current, key, uuid, fields, group?.uuid)
+        val saved = saver.save(current, key, uuid, fields, group?.uuid, expiry)
         val reopened = saver.open(saved.bytes, key)
         try {
             val entry = reopened.entries.firstOrNull { it.uuid.contentEquals(saved.uuid) }
@@ -938,7 +941,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
                 entry.fields.any {
                     it.name == field.name && it.protected == field.protected && it.text() == field.value.toString(Charsets.UTF_8)
                 }
-            } && (group == null || entry.group == group.path)
+            } && (group == null || entry.group == group.path) && (expiry == null || entry.expires == expiry.time)
             if (!stored) throw KdbxException(KdbxFailure.CORRUPT)
             replaceFile(uri, saved.bytes, current)
             return Saved(reopened, saved.uuid)

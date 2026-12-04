@@ -369,6 +369,9 @@ internal fun parseDocumentTime(text: String): Long? {
     return runCatching { Math.multiplyExact(seconds, 1000L) }.getOrNull()
 }
 
+/** A yes-or-no value as a document stores it: True in any case, or 1, as KeePassXC reads it. */
+internal fun documentFlag(text: String): Boolean = text.trim().let { it.equals("true", ignoreCase = true) || it == "1" }
+
 /** Splits the payload into KDBX 4 blocks, each authenticated by its own HMAC-SHA256 key. */
 private class KdbxBlockOutput(private val target: OutputStream, private val hmacKey: ByteArray) : OutputStream() {
     private val block = ByteArray(1024 * 1024)

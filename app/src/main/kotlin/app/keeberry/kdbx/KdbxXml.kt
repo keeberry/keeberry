@@ -79,7 +79,7 @@ private class DatabaseXml(
         HEADER_HASH(true),
         RECYCLE_BIN_UUID(true), RECYCLE_BIN_ENABLED(true),
         BINARIES, POOL_BINARY(content = true), ENTRY_BINARY, BINARY_KEY(true), BINARY_VALUE(content = true),
-        HISTORY, PAST_VERSION,
+        HISTORY, PAST_VERSION, TIMES, EXPIRES(true), EXPIRY_TIME(true),
         OTHER,
     }
 
@@ -172,6 +172,9 @@ private class DatabaseXml(
     // Past versions of the entry being read, which are counted and otherwise left in the file.
     private var history = 0
     private val entryHistories = mutableListOf<Int>()
+    // When the entry being read expires, if its Expires flag is set and its time can be read.
+    private var expiresFlag = false
+    private var expiryTime: Long? = null
 
     override fun startElement(uri: String, localName: String, qName: String, attributes: Attributes) {
         val parent = path.lastOrNull()
@@ -248,12 +251,15 @@ private class DatabaseXml(
                 checkKdbx(entries.size < 25_000, KdbxFailure.LIMIT)
                 val group = groups.map { it.name }.filter(String::isNotBlank).joinToString(" / ")
                 retain(group.length.toLong() * 2)
-                entries.add(DatabaseEntry(group, fields, entryUuid, groups.lastOrNull()?.uuid))
+                val expires = expiryTime.takeIf { expiresFlag }
+                entries.add(DatabaseEntry(group, fields, entryUuid, groups.lastOrNull()?.uuid, expires = expires))
                 entryGroups.add(groups.toList())
                 previousGroups.add(previousGroup)
                 entryAttachments.add(attachments)
                 entryHistories.add(history)
                 history = 0
+                expiresFlag = false
+                expiryTime = null
                 attachments = mutableListOf()
                 fields = mutableListOf()
                 entryUuid = null
@@ -309,6 +315,12 @@ private class DatabaseXml(
             "UUID" -> Tag.ENTRY_UUID
             "PreviousParentGroup" -> Tag.PREVIOUS_GROUP
             "History" -> Tag.HISTORY
+            "Times" -> Tag.TIMES
+            else -> Tag.OTHER
+        }
+        Tag.TIMES -> when (name) {
+            "Expires" -> Tag.EXPIRES
+            "ExpiryTime" -> Tag.EXPIRY_TIME
             else -> Tag.OTHER
         }
         Tag.HISTORY -> if (name == "Entry") Tag.PAST_VERSION else Tag.OTHER
@@ -343,6 +355,9 @@ private class DatabaseXml(
             Tag.GROUP_PREVIOUS -> groups.last().previous = uuidOf(text)
             Tag.ENTRY_UUID -> entryUuid = uuidOf(text)
             Tag.PREVIOUS_GROUP -> previousGroup = uuidOf(text)
+            Tag.EXPIRES -> expiresFlag = documentFlag(text)
+            // A time that can't be read leaves the entry without an expiry, rather than failing the unlock.
+            Tag.EXPIRY_TIME -> expiryTime = parseDocumentTime(text)
             // An all-zero UUID means the database has no recycle bin.
             Tag.RECYCLE_BIN_UUID -> recycleBin = uuidOf(text)?.takeIf { uuid -> uuid.any { it != 0.toByte() } }
             // KeePass treats anything but False as enabled.
@@ -453,7 +468,9 @@ private class DatabaseXml(
             val id = read.uuid
             val attachments = entryAttachments[index].map(::resolve)
             val unique = id == null || seenEntries.add(id.hexString())
-            val entry = DatabaseEntry(read.group, read.fields, if (unique) id else null, read.groupUuid, attachments, entryHistories[index])
+            val entry = DatabaseEntry(
+                read.group, read.fields, if (unique) id else null, read.groupUuid, attachments, entryHistories[index], read.expires,
+            )
             val chain = entryGroups[index]
             // Deleted entries count toward the groups in the bin only, not toward the root group.
             chain.filter { !binned(chain) || binned(chain.subList(0, chain.indexOf(it) + 1)) }.forEach { it.entries++ }
@@ -464,7 +481,7 @@ private class DatabaseXml(
             val previous = previousGroups[index]
             val target = previous?.let { uuid -> outside.firstOrNull { uuid.contentEquals(it.last().uuid) } }
                 ?: allGroups.first()
-            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid, entry.attachments, entry.history))
+            inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid, entry.attachments, entry.history, entry.expires))
         }
         val groups = outside.mapNotNull { chain ->
             // A group without a valid UUID can't be named in a save.

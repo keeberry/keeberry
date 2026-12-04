@@ -339,6 +339,17 @@
         <item quantity="other">All %1$d past versions of “%2$s” will be deleted for good. The entry itself stays as it is. This can’t be undone.</item>
     </plurals>
     <string name="history_delete_all_confirm">Delete all</string>
+    <string name="expiry_expires">Expires</string>
+    <string name="expiry_expired">Expired</string>
+    <string name="expiry_expired_in">Expired · %1$s</string>
+    <string name="expiry_switch">Expires</string>
+    <string name="expiry_switch_description">Show the entry as expired from a date you choose, as a reminder to change its password.</string>
+    <string name="expiry_time">Time</string>
+    <string name="expiry_date_button">Expiry date: %1$s</string>
+    <string name="expiry_time_button">Expiry time: %1$s</string>
+    <string name="expiry_in_past">This date has passed, so the entry will show as expired.</string>
+    <string name="expiry_pick">OK</string>
+    <string name="expiry_cancel">Cancel</string>
     <string name="autofill_offer">Fill with KeeBerry</string>
     <string name="autofill_for">For %1$s</string>
     <string name="autofill_choose_database">Choose a database</string>

@@ -67,6 +67,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
@@ -1139,6 +1140,7 @@ private fun EntryItems(
     showGroup: Boolean = true,
 ) {
     val count = groups.size + positions.size
+    val now = rememberNow(remember(entries) { entries.mapNotNullTo(HashSet()) { it.expires } })
     LazyColumn(
         modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 8.dp, end = 16.dp, bottom = bottomPadding),
@@ -1158,10 +1160,31 @@ private fun EntryItems(
             val entry = entries[position]
             val open = { onOpen(position) }
             val shapes = ListItemDefaults.segmentedShapes(groups.size + index, count)
-            val supporting: (@Composable () -> Unit)? = if (!showGroup || entry.group.isEmpty()) null else {
-                { Text(entry.group, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            val group = entry.group.takeIf { showGroup && it.isNotEmpty() }
+            // An expired entry says so in words, which TalkBack reads, as well as by its struck-out title.
+            val expired = entry.expired(now)
+            val supporting: (@Composable () -> Unit)? = when {
+                expired -> {
+                    {
+                        Text(
+                            group?.let { stringResource(R.string.expiry_expired_in, it) } ?: stringResource(R.string.expiry_expired),
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                group != null -> { { Text(group, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
+                else -> null
             }
-            val title = @Composable { Text(titleOf(entry), maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            val title = @Composable {
+                Text(
+                    titleOf(entry),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textDecoration = if (expired) TextDecoration.LineThrough else null,
+                )
+            }
             // Only a list beside the details is a selection; alone, its items just open.
             if (selection == null) {
                 SegmentedListItem(
@@ -1224,7 +1247,8 @@ internal fun EntryDetails(
     }
     val keys = remember(fields) { uniqueKeys(fields.map { it.name }) }
     val otpAt = fields.indexOfFirst { it.name == "Password" }.let { if (it < 0) 0 else it + 1 }
-    val count = fields.size + if (otp != null) 1 else 0
+    val expires = entry.expires
+    val count = fields.size + (if (otp != null) 1 else 0) + (if (expires != null) 1 else 0)
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
         Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -1281,10 +1305,27 @@ internal fun EntryDetails(
                 val at = otpAt + index + if (otp != null) 1 else 0
                 FieldItem(field, ListItemDefaults.segmentedShapes(at, count))
             }
+            if (expires != null) item(key = "expiry") { ExpiryItem(expires, ListItemDefaults.segmentedShapes(count - 1, count)) }
             attachmentItems(attachments, changing)
             onHistory?.let { historyItem(entry.history, it) }
         }
     }
+}
+
+/** When the entry expires, or that it has, which shows in the error colour. */
+@Composable
+private fun ExpiryItem(expires: Long, shapes: ListItemShapes) {
+    val expired = expires <= rememberNow(remember(expires) { setOf(expires) })
+    val color = if (expired) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+    SegmentedListItem(
+        shapes = shapes,
+        colors = segmentedListColors(),
+        modifier = Modifier.testTag(TestTags.ENTRY_EXPIRY),
+        leadingContent = { Icon(painterResource(R.drawable.ic_event), contentDescription = null, tint = color) },
+        overlineContent = {
+            Text(stringResource(if (expired) R.string.expiry_expired else R.string.expiry_expires), color = color)
+        },
+    ) { Text(dateTimeText(expires)) }
 }
 
 /** The entry's history: how many past versions it has, which [onOpen] shows. */

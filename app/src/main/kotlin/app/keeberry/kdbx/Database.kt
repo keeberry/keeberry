@@ -58,7 +58,8 @@ internal class Database(
  * [uuid] is null only for an entry stored without a valid one, which can't be edited. [group] is the
  * path of the group it's in, and [groupUuid] that group's UUID, if it has a valid one. [attachments]
  * name its files, whose content stays in the file until one is opened. [history] counts its past
- * versions, which also stay in the file until they're asked for.
+ * versions, which also stay in the file until they're asked for. [expires] is when the entry expires,
+ * in milliseconds, or null if it doesn't.
  */
 internal class DatabaseEntry(
     val group: String,
@@ -67,11 +68,15 @@ internal class DatabaseEntry(
     val groupUuid: ByteArray? = null,
     val attachments: List<DatabaseAttachment> = emptyList(),
     val history: Int = 0,
+    val expires: Long? = null,
 ) {
     val title: String get() = fields.firstOrNull { it.name == "Title" }?.text().orEmpty()
 
     /** A stable name for the entry across saves, which reorder the list. */
     val key: String? get() = uuid?.hexString()
+
+    /** Whether the entry has expired by [now], in milliseconds. */
+    fun expired(now: Long): Boolean = expires?.let { it <= now } == true
 
     fun clear() = fields.forEach(DatabaseField::clear)
 }
