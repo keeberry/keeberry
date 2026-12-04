@@ -17,7 +17,40 @@ internal class FormField(
     val idEntry: String? = null,
     /** The hint text an empty field shows, such as "Email or phone". */
     val hint: String? = null,
+    /**
+     * The website the field is on, as the field or the nearest view around it names it, such as a
+     * browser's page or one of its frames, or null if none does.
+     */
+    val webDomain: String? = null,
 )
+
+/**
+ * A login form another app shows: the website or app it belongs to, and which of its fields take the
+ * username and the password, by their place in the form's list.
+ */
+internal class LoginForm(val target: AutofillTarget, val username: Int?, val password: Int?) {
+    companion object {
+        /**
+         * Finds the login form among [fields], or gives null if there is none, or if it's in a browser
+         * that doesn't say which website it's on.
+         *
+         * A form in one of the [Browsers] belongs to the website its password field is on, or its
+         * username field if it has no password field; a username field on another website, as in a
+         * frame from elsewhere, is left empty. A form in any other app belongs to that app, whatever
+         * website it names, so an app can't pass itself off as a site to be given its password.
+         */
+        fun find(packageName: String, fields: List<FormField>): LoginForm? {
+            val login = LoginFields.find(fields) ?: return null
+            if (!Browsers.contains(packageName)) return LoginForm(AutofillTarget.App(packageName), login.username, login.password)
+            fun domainOf(index: Int?) = index?.let { fields[it].webDomain }?.let(AutofillTarget::Web)?.takeIf { it.domain.isNotEmpty() }
+            val target = domainOf(login.password) ?: domainOf(login.username) ?: return null
+            val username = login.username?.takeIf { domainOf(it)?.domain == target.domain }
+            val password = login.password?.takeIf { domainOf(it)?.domain == target.domain }
+            if (username == null && password == null) return null
+            return LoginForm(target, username, password)
+        }
+    }
+}
 
 /** Which fields of a form take the username and the password, by their place in the form's list. */
 internal class LoginFields(val username: Int?, val password: Int?) {

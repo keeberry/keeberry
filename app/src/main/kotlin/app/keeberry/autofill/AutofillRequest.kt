@@ -43,32 +43,30 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
 
         /**
          * Reads the login form in [structure], the screen another app asks to fill. A web page in a
-         * browser or web view belongs to its domain; anything else to the app showing it. Gives null
-         * when the screen has no login fields.
+         * browser belongs to the website its login fields are on; anything else to the app showing it,
+         * as [LoginForm.find] decides. Gives null when the screen has no login fields to fill.
          */
         fun from(structure: AssistStructure): AutofillRequest? {
             val ids = mutableListOf<AutofillId>()
             val fields = mutableListOf<FormField>()
-            var domain: String? = null
-            fun visit(node: AssistStructure.ViewNode) {
+            // Each field is on the website the nearest view around it names, so a frame keeps its own.
+            fun visit(node: AssistStructure.ViewNode, around: String?) {
                 // Hidden views, and everything in them, can't be what the user is filling in.
                 if (node.visibility != View.VISIBLE) return
-                if (domain == null) node.webDomain?.takeIf(String::isNotBlank)?.let { domain = it }
+                val domain = node.webDomain?.takeIf(String::isNotBlank) ?: around
                 val id = node.autofillId
                 if (id != null && node.autofillType == View.AUTOFILL_TYPE_TEXT) {
                     ids.add(id)
-                    fields.add(fieldOf(node))
+                    fields.add(fieldOf(node, domain))
                 }
-                for (index in 0 until node.childCount) visit(node.getChildAt(index))
+                for (index in 0 until node.childCount) visit(node.getChildAt(index), domain)
             }
-            for (index in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(index).rootViewNode)
-            val login = LoginFields.find(fields) ?: return null
-            val target = domain?.let(AutofillTarget::Web)?.takeIf { it.domain.isNotEmpty() }
-                ?: AutofillTarget.App(structure.activityComponent.packageName)
-            return AutofillRequest(target, login.username?.let(ids::get), login.password?.let(ids::get))
+            for (index in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(index).rootViewNode, null)
+            val form = LoginForm.find(structure.activityComponent.packageName, fields) ?: return null
+            return AutofillRequest(form.target, form.username?.let(ids::get), form.password?.let(ids::get))
         }
 
-        private fun fieldOf(node: AssistStructure.ViewNode): FormField {
+        private fun fieldOf(node: AssistStructure.ViewNode, webDomain: String?): FormField {
             val html = node.htmlInfo
             return FormField(
                 hints = node.autofillHints?.toList().orEmpty(),
@@ -79,6 +77,7 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
                 inputType = node.inputType,
                 idEntry = node.idEntry,
                 hint = node.hint,
+                webDomain = webDomain,
             )
         }
     }

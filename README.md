@@ -90,6 +90,8 @@ running Android 9 or later.
   memory when you close it or the database locks
 - Autofill opens the database only while you choose an entry, and locks it again as soon as the form
   is filled, or when you leave or the screen turns off
+- Autofill believes the website a form names only in known browsers, and only for the login fields'
+  own page or frame, so another app can't pass itself off as a website to be given its password
 - Biometric unlock keeps the master password encrypted with an Android Keystore key that only a
   strong biometric can use, and that's deleted when a new biometric is enrolled on the device
 - Android backups are turned off, so app data isn't copied to the cloud

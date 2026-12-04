@@ -1,0 +1,69 @@
+package app.keeberry.autofill
+
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LoginFormTest {
+    private val chrome = "com.android.chrome"
+
+    private fun username(domain: String?) = FormField(hints = listOf("username"), webDomain = domain)
+
+    private fun password(domain: String?) = FormField(hints = listOf("password"), webDomain = domain)
+
+    @Test
+    fun aBrowsersFormBelongsToItsWebsite() {
+        val form = LoginForm.find(chrome, listOf(username("www.example.com"), password("www.example.com")))!!
+        assertEquals("example.com", (form.target as AutofillTarget.Web).domain)
+        assertEquals(0, form.username)
+        assertEquals(1, form.password)
+    }
+
+    @Test
+    fun anotherAppIsNeverTakenForAWebsite() {
+        // An app can name any website for its fields, or show the real one in a web view it reads.
+        val form = LoginForm.find("com.example.phishing", listOf(username("bank.com"), password("bank.com")))!!
+        assertEquals("com.example.phishing", (form.target as AutofillTarget.App).packageName)
+        assertEquals(0, form.username)
+        assertEquals(1, form.password)
+    }
+
+    @Test
+    fun theWebsiteIsThePasswordFieldsOwn() {
+        // A frame from elsewhere on the page doesn't decide the website, and isn't filled.
+        val form = LoginForm.find(chrome, listOf(username("ads.example.net"), password("bank.com")))!!
+        assertEquals("bank.com", (form.target as AutofillTarget.Web).domain)
+        assertNull(form.username)
+        assertEquals(1, form.password)
+    }
+
+    @Test
+    fun aUsernameAloneDecidesWithoutAPasswordField() {
+        val form = LoginForm.find(chrome, listOf(username("example.com")))!!
+        assertEquals("example.com", (form.target as AutofillTarget.Web).domain)
+        assertEquals(0, form.username)
+        assertNull(form.password)
+    }
+
+    @Test
+    fun aBrowserThatNamesNoWebsiteGetsNothing() {
+        // Filling it as the browser app would offer the same entry on every site.
+        assertNull(LoginForm.find(chrome, listOf(username(null), password(null))))
+        assertNull(LoginForm.find(chrome, listOf(username(" "), password("."))))
+    }
+
+    @Test
+    fun aFormWithoutLoginFieldsGetsNothing() {
+        assertNull(LoginForm.find(chrome, listOf(FormField(hints = listOf("search"), webDomain = "example.com"))))
+    }
+
+    @Test
+    fun everyCompatibilityModeBrowserIsTrusted() {
+        val xml = File("src/main/res/xml/autofill_service.xml").readText()
+        val packages = Regex("""<compatibility-package\s+android:name="([^"]+)"""").findAll(xml).map { it.groupValues[1] }.toList()
+        assertTrue(packages.isNotEmpty())
+        for (name in packages) assertTrue("$name is missing from Browsers", Browsers.contains(name))
+    }
+}
