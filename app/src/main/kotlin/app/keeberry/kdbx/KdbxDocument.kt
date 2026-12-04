@@ -343,6 +343,8 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             move(document, entry, parent, target, time)
         }
         touch(entry, time)
+        // The version the history no longer has room for may have been the last to name an attachment.
+        dropUnusedAttachments(document)
         return uuid
     }
 
@@ -685,6 +687,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             add("UUID", Base64.getEncoder().encodeToString(uuid))
             add("DeletionTime", time)
         }
+        dropUnusedAttachments(document)
     }
 
     /**
@@ -740,6 +743,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         }
         bin.children.removeAll(contents)
         contents.forEach(XmlNode::clear)
+        dropUnusedAttachments(document)
     }
 
     /** Adds an empty group called [name], with the UUID [uuid], at the end of the group [parent]. */
@@ -806,6 +810,7 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         }
         parent.children.remove(group)
         purge(root, listOf(group), time)
+        dropUnusedAttachments(document)
     }
 
     /**

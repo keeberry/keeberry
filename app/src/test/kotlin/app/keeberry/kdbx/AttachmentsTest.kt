@@ -132,6 +132,60 @@ class AttachmentsTest {
     }
 
     @Test
+    fun deletingForGoodTakesTheAttachmentsOutOfTheFile() {
+        for (file in listOf("attachments-modern.kdbx", "attachments-legacy.kdbx")) {
+            val original = bytes(file)
+            val key = open(original).use { it.key!!.copy() }
+            val uuid = open(original).use { database -> database.entries.single { it.title == "Sample entry" }.uuid!! }
+            val others = pooled(original, key)
+
+            // Deleted twice: into the recycle bin, then for good.
+            val binned = saver.edit(original, key) { delete(it, uuid) }
+            assertEquals(file, others, pooled(binned, key))
+            assertEquals(file, others - 2, pooled(saver.edit(binned, key) { delete(it, uuid) }, key))
+
+            // Deleted with everything else in the bin.
+            val emptied = saver.edit(binned, key) { emptyBin(it, listOf(uuid.hexString())) }
+            assertEquals(file, others - 2, pooled(emptied, key))
+
+            // Deleted with the group it's in, once that group is no longer the bin and the bin is off.
+            val unbinned = rewrite(binned, key) { document ->
+                val meta = document.root.child("Meta")!!
+                (meta.child("RecycleBinEnabled") ?: meta.add("RecycleBinEnabled")).text = "False"
+                meta.child("RecycleBinUUID")!!.text = "AAAAAAAAAAAAAAAAAAAAAA=="
+            }
+            val group = document(binned, key).let { document ->
+                val id = decodeBase64(document.root.child("Meta")!!.child("RecycleBinUUID")!!.text!!)
+                document.clear()
+                id
+            }
+            assertEquals(file, others - 2, pooled(saver.edit(unbinned, key) { deleteGroup(it, group) }, key))
+            key.close()
+        }
+    }
+
+    @Test
+    fun anEditThatTrimsTheHistoryTakesItsAttachmentsOutOfTheFile() {
+        for (file in listOf("attachments-modern.kdbx", "attachments-legacy.kdbx")) {
+            val key = open(bytes(file)).use { it.key!!.copy() }
+            val original = rewrite(bytes(file), key) { document ->
+                val meta = document.root.child("Meta")!!
+                (meta.child("HistoryMaxItems") ?: meta.add("HistoryMaxItems")).text = "1"
+                entries(document.root).forEach { entry -> entry.children.removeAll { it.name == "History" } }
+            }
+            val uuid = open(original).use { database -> database.entries.single { it.title == "Sample entry" }.uuid!! }
+            // The version before the removal still holds the note, until an edit pushes it out.
+            val removed = saver.edit(original, key) { detach(it, uuid, "note.txt") }
+            assertEquals(file, 2, pooled(removed, key))
+            val fields = listOf(EntryField("Title", "Sample entry".toByteArray(), false))
+            val edited = saver.edit(removed, key) { apply(it, uuid, fields) }
+            assertEquals(file, 1, pooled(edited, key))
+            assertArrayEquals(file, blob, saver.attachment(edited, key, uuid, "blob.bin"))
+            key.close()
+        }
+    }
+
+    @Test
     fun anAttachmentThatIsGoneIsReportedAsMissing() {
         val original = bytes("attachments-modern.kdbx")
         open(original).use { database ->
@@ -176,6 +230,18 @@ class AttachmentsTest {
         reader.decryptWithKey(ByteArrayInputStream(bytes), key) { header, payload ->
             KdbxDocument.read(header, payload, jvmChaCha) {}
         }
+
+    /** How many attachments the file holds, in KDBX 4's inner header or KDBX 3's Meta. */
+    private fun pooled(bytes: ByteArray, key: KdbxKey): Int {
+        val document = document(bytes, key)
+        val count = if (document.header.major == 3) {
+            document.root.child("Meta")?.child("Binaries")?.childrenNamed("Binary")?.size ?: 0
+        } else {
+            document.binaries.size
+        }
+        document.clear()
+        return count
+    }
 
     private fun rewrite(bytes: ByteArray, key: KdbxKey, edit: (KdbxDocument) -> Unit): ByteArray {
         val document = document(bytes, key)

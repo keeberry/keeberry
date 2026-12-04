@@ -618,26 +618,29 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         loadingAttachment = true
         attachmentMessage = null
         viewModelScope.launch {
-            val result = onWorker {
+            onWorker({
                 val content = try {
                     KdbxSaver().attachment(readFile(uri), key, uuid, attachment.name, attachment.version)
                 } finally {
                     key.close()
                 }
                 work(content)
-            }
-            loadingAttachment = false
-            // Locked meanwhile: nothing is shown any more, and an attachment to open is dropped.
-            if (this@DatabaseViewModel.database !== database) {
-                (result.getOrNull() as? ByteArray)?.fill(0)
-                return@launch
-            }
-            result.onSuccess(done).onFailure { error ->
-                attachmentMessage = when (error) {
-                    is AttachmentMissingException, is EntryMissingException, is HistoryChangedException -> R.string.attachment_missing_error
-                    is TargetException -> R.string.attachment_save_error
-                    else -> R.string.attachment_open_error
-                }
+            }) { result -> finishAttachment(database, result, done) }
+        }
+    }
+
+    private fun <T> finishAttachment(database: Database, result: Result<T>, done: (T) -> Unit) {
+        loadingAttachment = false
+        // Locked meanwhile: nothing is shown any more, and an attachment to open is dropped.
+        if (this.database !== database) {
+            (result.getOrNull() as? ByteArray)?.fill(0)
+            return
+        }
+        result.onSuccess(done).onFailure { error ->
+            attachmentMessage = when (error) {
+                is AttachmentMissingException, is EntryMissingException, is HistoryChangedException -> R.string.attachment_missing_error
+                is TargetException -> R.string.attachment_save_error
+                else -> R.string.attachment_open_error
             }
         }
     }
@@ -693,26 +696,29 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         val view = HistoryView(entryKey, editable = canEdit && database.entries.any { it === entry })
         historyView = view
         viewModelScope.launch {
-            val result = onWorker {
+            onWorker({
                 try {
                     KdbxSaver().history(readFile(uri), key, uuid)
                 } finally {
                     key.close()
                 }
-            }
-            // Closed or locked meanwhile: what was read isn't shown.
-            if (historyView !== view) {
-                result.getOrNull()?.clear()
-                return@launch
-            }
-            result.onSuccess { view.history = it }.onFailure { error ->
-                view.error = when (error) {
-                    is EntryMissingException -> R.string.entry_save_missing_error
-                    is KdbxException -> if (error.failure == KdbxFailure.LIMIT || error.failure == KdbxFailure.MEMORY) {
-                        R.string.entry_save_limit_error
-                    } else R.string.history_load_error
-                    else -> R.string.history_load_error
-                }
+            }) { result -> finishHistory(view, result) }
+        }
+    }
+
+    private fun finishHistory(view: HistoryView, result: Result<EntryHistory>) {
+        // Closed or locked meanwhile: what was read isn't shown.
+        if (historyView !== view) {
+            result.getOrNull()?.clear()
+            return
+        }
+        result.onSuccess { view.history = it }.onFailure { error ->
+            view.error = when (error) {
+                is EntryMissingException -> R.string.entry_save_missing_error
+                is KdbxException -> if (error.failure == KdbxFailure.LIMIT || error.failure == KdbxFailure.MEMORY) {
+                    R.string.entry_save_limit_error
+                } else R.string.history_load_error
+                else -> R.string.history_load_error
             }
         }
     }
@@ -897,28 +903,36 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         form.saving = true
         // The save always runs to the end, so a lock or a closed screen can't leave the file half written.
         saveJob = viewModelScope.launch {
-            val result = onWorker {
+            onWorker({
                 try {
                     saveOnWorker(uri, key, form.uuid, fields, group, expiry)
                 } finally {
                     fields.forEach { it.value.fill(0) }
                     key.close()
                 }
+            }) { result ->
+                saveJob = null
+                finishSave(database, form, result)
             }
-            saveJob = null
-            finishSave(database, form, result)
         }
     }
 
-    /** Runs [work] on a worker to the end, whatever happens to the screen, and returns how it went. */
-    private suspend fun <T> onWorker(work: () -> T): Result<T> = withContext(NonCancellable + Dispatchers.IO) {
-        try {
-            Result.success(work())
-        } catch (error: Exception) {
-            Result.failure(error)
-        } catch (_: OutOfMemoryError) {
-            Result.failure(KdbxException(KdbxFailure.LIMIT))
+    /**
+     * Runs [work] on a worker to the end, whatever happens to the screen, then hands how it went to
+     * [then] on the main thread. [then] runs even once the screen has closed, so what arrives too late
+     * is still closed or wiped.
+     */
+    private suspend fun <T> onWorker(work: () -> T, then: (Result<T>) -> Unit) = withContext(NonCancellable + Dispatchers.Main.immediate) {
+        val result = withContext(Dispatchers.IO) {
+            try {
+                Result.success(work())
+            } catch (error: Exception) {
+                Result.failure(error)
+            } catch (_: OutOfMemoryError) {
+                Result.failure(KdbxException(KdbxFailure.LIMIT))
+            }
         }
+        then(result)
     }
 
     private class Saved(val database: Database, val uuid: ByteArray)
@@ -1012,20 +1026,22 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         }
         hardware?.attach(activity)
         job = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            val result = withContext(NonCancellable + kdfDispatcher) {
-                try {
-                    Result.success(changeKeyOnWorker(job, form, uri, key, pass, keyFile, hardware))
-                } catch (error: Exception) {
-                    Result.failure(error)
-                } catch (_: OutOfMemoryError) {
-                    Result.failure(KdbxException(KdbxFailure.MEMORY))
-                } finally {
-                    pass?.fill('\u0000')
-                    key.close()
-                    hardware?.close()
-                }
-            }
+            // Finishes even after a cancel or a lock, which only the key derivation heeds, so the form
+            // is let go and a file that got the new key is still remembered as having it.
             withContext(NonCancellable + Dispatchers.Main.immediate) {
+                val result = withContext(kdfDispatcher) {
+                    try {
+                        Result.success(changeKeyOnWorker(job, form, uri, key, pass, keyFile, hardware))
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    } catch (_: OutOfMemoryError) {
+                        Result.failure(KdbxException(KdbxFailure.MEMORY))
+                    } finally {
+                        pass?.fill('\u0000')
+                        key.close()
+                        hardware?.close()
+                    }
+                }
                 finishKeyChange(database, form, job, result, uri, hardware?.used)
             }
         }
@@ -1211,16 +1227,17 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         changing = true
         changeError = null
         saveJob = viewModelScope.launch {
-            val result = onWorker {
+            onWorker({
                 try {
                     changeOnWorker(uri, key, change, changed)
                 } finally {
                     key.close()
                 }
+            }) { result ->
+                saveJob = null
+                finishChange(database, result, missing)
+                done(result.isSuccess)
             }
-            saveJob = null
-            finishChange(database, result, missing)
-            done(result.isSuccess)
         }
     }
 
