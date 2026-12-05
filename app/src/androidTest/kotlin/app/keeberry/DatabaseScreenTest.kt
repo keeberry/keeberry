@@ -11,6 +11,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasTestTag
@@ -631,9 +632,10 @@ class DatabaseScreenTest {
         compose.onNodeWithTag(TestTags.SEARCH_INPUT).assertDoesNotExist()
         compose.onNodeWithContentDescription(showPassword()).assertIsDisplayed()
         // Back from the entry returns to the whole list, with the search cleared.
-        Espresso.pressBack()
+        backToTheList()
         compose.onNodeWithText("Sample entry").assertIsDisplayed()
-        compose.onNodeWithText("Second entry").assertIsDisplayed()
+        // A wide window still shows the entry beside the list, under the same title.
+        compose.onNode(hasText("Second entry") and hasClickAction()).assertIsDisplayed()
     }
 
     @Test
@@ -656,7 +658,7 @@ class DatabaseScreenTest {
         compose.onNodeWithText("Sample entry").performClick()
         compose.onNodeWithContentDescription(showPassword()).performClick()
         compose.onNodeWithText("sample-password").assertIsDisplayed()
-        Espresso.pressBack()
+        backToTheList()
         compose.onNodeWithText("Second entry").performClick()
         compose.onNodeWithContentDescription(showPassword()).assertIsDisplayed()
         compose.onNodeWithText("second-password").assertDoesNotExist()
@@ -739,7 +741,7 @@ class DatabaseScreenTest {
         scenario.recreate()
         // Still open, with the field the user revealed still revealed.
         compose.onNodeWithText("sample-password").assertIsDisplayed()
-        Espresso.pressBack()
+        backToTheList()
         compose.onNodeWithText("Second entry").assertIsDisplayed()
     }
 
@@ -842,12 +844,12 @@ class DatabaseScreenTest {
         for (value in listOf("first note", "second note", "another-user")) {
             compose.onNodeWithText(value).performScrollTo().assertIsDisplayed()
         }
-        Espresso.pressBack()
+        backToTheList()
         // The copy opens itself, not the entry whose UUID it shares.
         compose.onNodeWithText("Copied entry").performScrollTo().performClick()
         compose.onNodeWithText("copied-user").performScrollTo().assertIsDisplayed()
         compose.onAllNodes(hasTestTag(TestTags.EDIT_ENTRY)).assertCountEquals(0)
-        Espresso.pressBack()
+        backToTheList()
 
         // Editing keeps the second user name as a field to rename or remove, rather than dropping it.
         compose.onNodeWithText("Sample entry").performClick()
@@ -1003,6 +1005,13 @@ class DatabaseScreenTest {
         compose.onNodeWithTag(TestTags.PASSWORD).performTextInput(password)
         compose.onNodeWithTag(TestTags.UNLOCK).performClickWhenSettled(compose)
         waitForText(waitFor)
+    }
+
+    /** Back from an entry's details to the list, which a wide window already shows beside them. */
+    private fun backToTheList() {
+        compose.waitForIdle()
+        if (compose.onAllNodes(hasTestTag(TestTags.SEARCH)).fetchSemanticsNodes().isEmpty()) Espresso.pressBack()
+        compose.onNodeWithTag(TestTags.SEARCH).assertIsDisplayed()
     }
 
     private fun result(title: String) =
