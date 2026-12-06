@@ -15,7 +15,7 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
 
     fun putInto(intent: Intent): Intent {
         when (target) {
-            is AutofillTarget.Web -> intent.putExtra(EXTRA_WEB_DOMAIN, target.domain)
+            is AutofillTarget.Web -> intent.putExtra(EXTRA_WEB_DOMAIN, target.domain).putExtra(EXTRA_SECURE, target.secure)
             is AutofillTarget.App -> intent.putExtra(EXTRA_PACKAGE, target.packageName)
         }
         return intent.putExtra(EXTRA_USERNAME, username).putExtra(EXTRA_PASSWORD, password)
@@ -23,6 +23,7 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
 
     companion object {
         private const val EXTRA_WEB_DOMAIN = "app.keeberry.autofill.web_domain"
+        private const val EXTRA_SECURE = "app.keeberry.autofill.secure"
         private const val EXTRA_PACKAGE = "app.keeberry.autofill.package"
         private const val EXTRA_USERNAME = "app.keeberry.autofill.username"
         private const val EXTRA_PASSWORD = "app.keeberry.autofill.password"
@@ -31,7 +32,8 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
             val domain = intent.getStringExtra(EXTRA_WEB_DOMAIN)
             val packageName = intent.getStringExtra(EXTRA_PACKAGE)
             val target = when {
-                domain != null -> AutofillTarget.Web(domain)
+                // A page not said to be secure is taken as sent over http.
+                domain != null -> AutofillTarget.Web(domain, intent.getBooleanExtra(EXTRA_SECURE, false))
                 packageName != null -> AutofillTarget.App(packageName)
                 else -> return null
             }
@@ -50,23 +52,24 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
             val ids = mutableListOf<AutofillId>()
             val fields = mutableListOf<FormField>()
             // Each field is on the website the nearest view around it names, so a frame keeps its own.
-            fun visit(node: AssistStructure.ViewNode, around: String?) {
+            fun visit(node: AssistStructure.ViewNode, around: AssistStructure.ViewNode?) {
                 // Hidden views, and everything in them, can't be what the user is filling in.
                 if (node.visibility != View.VISIBLE) return
-                val domain = node.webDomain?.takeIf(String::isNotBlank) ?: around
+                val site = if (node.webDomain.isNullOrBlank()) around else node
                 val id = node.autofillId
                 if (id != null && node.autofillType == View.AUTOFILL_TYPE_TEXT) {
                     ids.add(id)
-                    fields.add(fieldOf(node, domain))
+                    fields.add(fieldOf(node, site))
                 }
-                for (index in 0 until node.childCount) visit(node.getChildAt(index), domain)
+                for (index in 0 until node.childCount) visit(node.getChildAt(index), site)
             }
             for (index in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(index).rootViewNode, null)
             val form = LoginForm.find(structure.activityComponent.packageName, fields) ?: return null
             return AutofillRequest(form.target, form.username?.let(ids::get), form.password?.let(ids::get))
         }
 
-        private fun fieldOf(node: AssistStructure.ViewNode, webDomain: String?): FormField {
+        /** The field [node] describes, on the page [site] names, with the scheme it came by. */
+        private fun fieldOf(node: AssistStructure.ViewNode, site: AssistStructure.ViewNode?): FormField {
             val html = node.htmlInfo
             return FormField(
                 hints = node.autofillHints?.toList().orEmpty(),
@@ -77,7 +80,8 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
                 inputType = node.inputType,
                 idEntry = node.idEntry,
                 hint = node.hint,
-                webDomain = webDomain,
+                webDomain = site?.webDomain,
+                webScheme = site?.webScheme,
             )
         }
     }

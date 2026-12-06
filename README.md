@@ -95,6 +95,9 @@ running Android 9 or later.
 - Autofill names an app by its package, which Android vouches for, never by the name the app gives
   itself, so an app calling itself "PayPal" can't be mistaken for PayPal when you fill or remember
   an entry for it
+- On a page sent unencrypted, over http, autofill suggests only entries whose address starts with
+  http://, and shows http:// before the website, since anyone on the network could have written
+  the page
 - Biometric unlock keeps the master password encrypted with an Android Keystore key that only a
   strong biometric can use, and that's deleted when a new biometric is enrolled on the device
 - Android backups are turned off, so app data isn't copied to the cloud

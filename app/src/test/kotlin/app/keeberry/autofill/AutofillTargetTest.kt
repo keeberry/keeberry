@@ -7,7 +7,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutofillTargetTest {
-    private fun web(domain: String, vararg fields: Pair<String, String>) = AutofillTarget.Web(domain).matches(fields.toList())
+    private fun web(domain: String, vararg fields: Pair<String, String>) = AutofillTarget.Web(domain, secure = true).matches(fields.toList())
+
+    private fun http(domain: String, vararg fields: Pair<String, String>) = AutofillTarget.Web(domain, secure = false).matches(fields.toList())
 
     private fun app(packageName: String, vararg fields: Pair<String, String>) = AutofillTarget.App(packageName).matches(fields.toList())
 
@@ -27,7 +29,7 @@ class AutofillTargetTest {
     @Test
     fun matchesLocalNamesOnlyExactly() {
         assertTrue(web("localhost", "URL" to "http://localhost:8765/login.html"))
-        assertTrue(web("localhost", AutofillTarget.Web("localhost").link(emptyList())))
+        assertTrue(web("localhost", AutofillTarget.Web("localhost", secure = true).link(emptyList())))
         // A name without a dot doesn't match the sites under it, as "com" would.
         assertFalse(web("example.com", "URL" to "com"))
     }
@@ -41,6 +43,31 @@ class AutofillTargetTest {
         // Another site whose name ends the same way.
         assertFalse(web("notexample.com", "URL" to "https://example.com"))
         assertFalse(web("example.com.evil.net", "URL" to "https://example.com"))
+    }
+
+    @Test
+    fun aPageOverHttpMatchesOnlyAddressesForHttp() {
+        // Anyone on the network could have written the page, so an entry for the real site isn't for it.
+        assertFalse(http("example.com", "URL" to "https://example.com"))
+        assertFalse(http("example.com", "URL" to "example.com"))
+        assertFalse(http("nas", "URL" to "nas"))
+        assertTrue(http("example.com", "URL" to "http://example.com/login"))
+        assertTrue(http("example.com", "KP2A_URL" to " HTTP://example.com "))
+        assertTrue(http("login.example.com", "URL" to "http://example.com"))
+        assertTrue(http("example.com", "URL" to "https://example.com", "KP2A_URL_1" to "http://example.com"))
+        assertFalse(http("example.com", "URL" to "http://other.org"))
+    }
+
+    @Test
+    fun aSecurePageMatchesAddressesForHttpToo() {
+        assertTrue(web("example.com", "URL" to "http://example.com"))
+        assertTrue(web("192.168.1.1", "URL" to "http://192.168.1.1/admin"))
+    }
+
+    @Test
+    fun aPageOverHttpIsLabelledSo() {
+        assertEquals("example.com", AutofillTarget.Web("www.example.com", secure = true).label)
+        assertEquals("http://example.com", AutofillTarget.Web("www.example.com", secure = false).label)
     }
 
     @Test
@@ -70,14 +97,24 @@ class AutofillTargetTest {
 
     @Test
     fun linksASiteThroughTheUrlWhenItsBlank() {
-        val target = AutofillTarget.Web("www.example.com")
+        val target = AutofillTarget.Web("www.example.com", secure = true)
         assertEquals("URL" to "https://example.com", target.link(listOf("Title" to "Mail", "URL" to "")))
         assertEquals("URL" to "https://example.com", target.link(listOf("Title" to "Mail")))
     }
 
     @Test
+    fun linksAPageOverHttpByItsOwnScheme() {
+        val target = AutofillTarget.Web("example.com", secure = false)
+        assertEquals("URL" to "http://example.com", target.link(listOf("URL" to "")))
+        // The entry's https address doesn't match the page, but the one added for it does from then on.
+        val fields = listOf("URL" to "https://example.com")
+        assertEquals("KP2A_URL" to "http://example.com", target.link(fields))
+        assertTrue(target.matches(fields + target.link(fields)))
+    }
+
+    @Test
     fun linksASiteThroughTheNextFreeAddressField() {
-        val target = AutofillTarget.Web("example.com")
+        val target = AutofillTarget.Web("example.com", secure = true)
         assertEquals("KP2A_URL" to "https://example.com", target.link(listOf("URL" to "https://other.org")))
         assertEquals(
             "KP2A_URL_2" to "https://example.com",

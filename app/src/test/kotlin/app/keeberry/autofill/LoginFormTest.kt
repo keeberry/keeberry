@@ -2,6 +2,7 @@ package app.keeberry.autofill
 
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -9,9 +10,11 @@ import org.junit.Test
 class LoginFormTest {
     private val chrome = "com.android.chrome"
 
-    private fun username(domain: String?) = FormField(hints = listOf("username"), webDomain = domain)
+    private fun username(domain: String?, scheme: String? = "https") = FormField(hints = listOf("username"), webDomain = domain, webScheme = scheme)
 
-    private fun password(domain: String?) = FormField(hints = listOf("password"), webDomain = domain)
+    private fun password(domain: String?, scheme: String? = "https") = FormField(hints = listOf("password"), webDomain = domain, webScheme = scheme)
+
+    private fun site(form: LoginForm?) = form!!.target as AutofillTarget.Web
 
     @Test
     fun aBrowsersFormBelongsToItsWebsite() {
@@ -45,6 +48,24 @@ class LoginFormTest {
         assertEquals("example.com", (form.target as AutofillTarget.Web).domain)
         assertEquals(0, form.username)
         assertNull(form.password)
+    }
+
+    @Test
+    fun aPageOverHttpIsntSecure() {
+        assertFalse(site(LoginForm.find(chrome, listOf(username("example.com", "http"), password("example.com", "http")))).secure)
+        assertFalse(site(LoginForm.find(chrome, listOf(password("example.com", "HTTP")))).secure)
+        assertTrue(site(LoginForm.find(chrome, listOf(username("example.com"), password("example.com")))).secure)
+        // A browser that doesn't say how it got the page.
+        assertTrue(site(LoginForm.find(chrome, listOf(username("example.com", null), password("example.com", null)))).secure)
+    }
+
+    @Test
+    fun aFieldOnTheSameWebsiteOverHttpIsLeftEmpty() {
+        // The username would go to a frame anyone on the network could have written.
+        val form = LoginForm.find(chrome, listOf(username("bank.com", "http"), password("bank.com")))!!
+        assertTrue(site(form).secure)
+        assertNull(form.username)
+        assertEquals(1, form.password)
     }
 
     @Test

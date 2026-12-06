@@ -22,6 +22,8 @@ internal class FormField(
      * browser's page or one of its frames, or null if none does.
      */
     val webDomain: String? = null,
+    /** The scheme of that website's page, such as "https", or null if the view naming it didn't say. */
+    val webScheme: String? = null,
 )
 
 /**
@@ -36,16 +38,24 @@ internal class LoginForm(val target: AutofillTarget, val username: Int?, val pas
          *
          * A form in one of the [Browsers] belongs to the website its password field is on, or its
          * username field if it has no password field; a username field on another website, as in a
-         * frame from elsewhere, is left empty. A form in any other app belongs to that app, whatever
-         * website it names, so an app can't pass itself off as a site to be given its password.
+         * frame from elsewhere, or on the same one sent another way, is left empty. A form in any
+         * other app belongs to that app, whatever website it names, so an app can't pass itself off
+         * as a site to be given its password.
          */
         fun find(packageName: String, fields: List<FormField>): LoginForm? {
             val login = LoginFields.find(fields) ?: return null
             if (!Browsers.contains(packageName)) return LoginForm(AutofillTarget.App(packageName), login.username, login.password)
-            fun domainOf(index: Int?) = index?.let { fields[it].webDomain }?.let(AutofillTarget::Web)?.takeIf { it.domain.isNotEmpty() }
-            val target = domainOf(login.password) ?: domainOf(login.username) ?: return null
-            val username = login.username?.takeIf { domainOf(it)?.domain == target.domain }
-            val password = login.password?.takeIf { domainOf(it)?.domain == target.domain }
+            fun pageOf(index: Int?): AutofillTarget.Web? {
+                val field = index?.let(fields::get) ?: return null
+                // A browser that doesn't say how it got the page is believed secure, as KeeBerry
+                // can't tell, and a page can't change what its browser says.
+                val secure = !field.webScheme.equals("http", ignoreCase = true)
+                return field.webDomain?.let { AutofillTarget.Web(it, secure) }?.takeIf { it.domain.isNotEmpty() }
+            }
+            val target = pageOf(login.password) ?: pageOf(login.username) ?: return null
+            fun onTarget(index: Int) = pageOf(index)?.let { it.domain == target.domain && it.secure == target.secure } == true
+            val username = login.username?.takeIf(::onTarget)
+            val password = login.password?.takeIf(::onTarget)
             if (username == null && password == null) return null
             return LoginForm(target, username, password)
         }
