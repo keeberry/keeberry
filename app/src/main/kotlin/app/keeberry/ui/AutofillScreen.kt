@@ -47,13 +47,16 @@ import app.keeberry.RecentDatabases
 import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseEntry
 
-/** The app bar of the autofill screens: [title], with what is being filled in under it. */
+/**
+ * The app bar of the autofill screens: [title], with what is being filled in under it. A long name
+ * loses its middle, as its end tells a look-alike apart, such as "paypal.com.example.net".
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AutofillTopBar(title: Int, target: String, onBack: () -> Unit) {
     TopAppBar(
         title = { Text(stringResource(title)) },
-        subtitle = { Text(stringResource(R.string.autofill_for, target), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        subtitle = { Text(stringResource(R.string.autofill_for, target), maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
         navigationIcon = { BackButton(onBack) },
     )
 }

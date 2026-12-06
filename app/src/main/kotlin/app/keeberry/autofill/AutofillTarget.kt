@@ -10,7 +10,10 @@ package app.keeberry.autofill
  *   those URL fields, for apps.
  */
 internal sealed interface AutofillTarget {
-    /** How the target is named to the user. */
+    /**
+     * How the target is named to the user, who decides by it whether to fill the form. It's never
+     * something the form's app chooses, such as an app's own name: any app can call itself "PayPal".
+     */
     val label: String
 
     class Web(domain: String) : AutofillTarget {
@@ -18,6 +21,7 @@ internal sealed interface AutofillTarget {
         override val label: String get() = domain
     }
 
+    /** An app, by its package, which Android gives and no other app on the device can have. */
     class App(val packageName: String) : AutofillTarget {
         override val label: String get() = packageName
     }

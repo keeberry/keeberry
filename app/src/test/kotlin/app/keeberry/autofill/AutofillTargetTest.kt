@@ -44,6 +44,11 @@ class AutofillTargetTest {
     }
 
     @Test
+    fun anAppIsLabelledByItsPackage() {
+        assertEquals("com.example.app", AutofillTarget.App("com.example.app").label)
+    }
+
+    @Test
     fun readsTheAddressesOtherKeePassAppsAdd() {
         assertTrue(web("example.com", "URL" to "https://other.org", "KP2A_URL" to "https://example.com"))
         assertTrue(web("example.com", "KP2A_URL_2" to "example.com"))

@@ -320,7 +320,10 @@ internal fun DatabaseScreen(
     )
 }
 
-/** The unlock form under its app bar, with [subtitle] under the title when given. */
+/**
+ * The unlock form under its app bar, with [subtitle] under the title when given. A long subtitle loses
+ * its middle, as the website or app it names is told apart by its end.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun UnlockScreen(
@@ -345,7 +348,7 @@ internal fun UnlockScreen(
             else {
                 TopAppBar(
                     title = title,
-                    subtitle = { Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    subtitle = { Text(subtitle, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
                     navigationIcon = back,
                 )
             }

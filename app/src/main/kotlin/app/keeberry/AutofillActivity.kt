@@ -6,7 +6,6 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.Handler
@@ -30,7 +29,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import app.keeberry.autofill.AutofillRequest
-import app.keeberry.autofill.AutofillTarget
 import app.keeberry.autofill.KeeBerryAutofillService
 import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseEntry
@@ -88,7 +86,8 @@ class AutofillActivity : ThemedActivity() {
         val chosen = choice.database
         if (chosen != null) modelFor(chosen).attach(this)
         else recents.singleOrNull()?.let(::choose)
-        val target = labelOf(request.target)
+        // An app is named by its package: the name it gives itself could be any other app's.
+        val target = request.target.label
         val font = AppSettings(this).font
         setContent {
             KeeBerryTheme(font) {
@@ -279,16 +278,6 @@ class AutofillActivity : ThemedActivity() {
         showBiometricPrompt(title, fileName, dismiss, request.cipher, signal) { result ->
             if (promptSignal === signal) promptSignal = null
             model.onPromptResult(request, result)
-        }
-    }
-
-    /** How the user knows [target]: a website by its domain, an app by its name where Android tells it. */
-    private fun labelOf(target: AutofillTarget): String = when (target) {
-        is AutofillTarget.Web -> target.label
-        is AutofillTarget.App -> try {
-            packageManager.getApplicationInfo(target.packageName, 0).loadLabel(packageManager).toString().ifBlank { target.label }
-        } catch (_: PackageManager.NameNotFoundException) {
-            target.label
         }
     }
 
