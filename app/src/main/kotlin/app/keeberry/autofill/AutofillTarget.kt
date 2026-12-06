@@ -5,7 +5,8 @@ package app.keeberry.autofill
  * are suggested for it by the addresses they hold, in the fields KeePass apps use:
  *
  * - URL, and KeePassXC's and Keepass2Android's KP2A_URL, KP2A_URL_1 and so on, for websites. An
- *   entry for example.com is suggested on example.com and on its subdomains, such as login.example.com.
+ *   entry for example.com is suggested on example.com and on its subdomains, such as login.example.com,
+ *   but one for a name anyone can have a site under, such as co.uk or github.io, only on itself.
  *   A page sent unencrypted, over http, gets only the entries whose address says http.
  * - KeePassDX's AndroidApp, AndroidApp_1 and so on, and Keepass2Android's androidapp:// links in
  *   those URL fields, for apps.
@@ -31,12 +32,18 @@ internal sealed interface AutofillTarget {
         override val label: String get() = packageName
     }
 
-    /** Whether the entry with [fields], as name and value, holds an address for this target. */
-    fun matches(fields: List<Pair<String, String>>): Boolean = when (this) {
-        is Web -> domain.isNotEmpty() && fields.any { (name, value) ->
-            // A subdomain matches only a host with a dot in it, so an address like "com" can't match every site.
-            isUrlField(name) && (secure || isHttp(value)) &&
-                hostOf(value)?.let { host -> host == domain || (host.contains('.') && domain.endsWith(".$host")) } == true
+    /**
+     * Whether the entry with [fields], as name and value, holds an address for this target. An
+     * address matches a website's subdomains only up to the name its owner registered, as [suffixes]
+     * tell, so one for co.uk or github.io, where anyone can have a site, matches only itself. Only a
+     * website reads [suffixes].
+     */
+    fun matches(fields: List<Pair<String, String>>, suffixes: Lazy<PublicSuffixes>): Boolean = when (this) {
+        is Web -> domain.isNotEmpty() && run {
+            val site = suffixes.value.registrableDomain(domain)
+            fun covers(host: String) = host == domain ||
+                (site != null && domain.endsWith(".$host") && (host == site || host.endsWith(".$site")))
+            fields.any { (name, value) -> isUrlField(name) && (secure || isHttp(value)) && hostOf(value)?.let(::covers) == true }
         }
         is App -> fields.any { (name, value) ->
             val address = value.trim()

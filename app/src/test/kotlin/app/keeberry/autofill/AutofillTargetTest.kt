@@ -7,6 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutofillTargetTest {
+    private fun AutofillTarget.matches(fields: List<Pair<String, String>>) = matches(fields, lazyOf(bundledSuffixes))
+
     private fun web(domain: String, vararg fields: Pair<String, String>) = AutofillTarget.Web(domain, secure = true).matches(fields.toList())
 
     private fun http(domain: String, vararg fields: Pair<String, String>) = AutofillTarget.Web(domain, secure = false).matches(fields.toList())
@@ -64,6 +66,31 @@ class AutofillTargetTest {
         // Another site whose name ends the same way.
         assertFalse(web("notexample.com", "URL" to "https://example.com"))
         assertFalse(web("example.com.evil.net", "URL" to "https://example.com"))
+    }
+
+    @Test
+    fun anAddressForASuffixAnyoneCanUseMatchesOnlyItself() {
+        // Anyone can have a site under these, so an entry for the suffix isn't for theirs. The "www."
+        // that addresses often start with is left out, so these are what a saved "www.github.io" holds.
+        assertFalse(web("bank.co.uk", "URL" to "co.uk"))
+        assertFalse(web("evil.github.io", "URL" to "https://www.github.io"))
+        assertFalse(web("attacker.blogspot.com", "URL" to "https://www.blogspot.com/"))
+        assertTrue(web("github.io", "URL" to "https://www.github.io"))
+        assertTrue(web("login.example.co.uk", "URL" to "https://example.co.uk"))
+        assertTrue(web("login.alice.github.io", "URL" to "https://alice.github.io"))
+    }
+
+    @Test
+    fun anAddressMatchesNoSiteSomeoneElseRegisteredUnderIt() {
+        // s3.amazonaws.com is a suffix, so a bucket there is whoever made it's, not Amazon's.
+        assertFalse(web("bucket.s3.amazonaws.com", "URL" to "https://amazonaws.com"))
+        assertTrue(web("bucket.s3.amazonaws.com", "URL" to "https://bucket.s3.amazonaws.com"))
+    }
+
+    @Test
+    fun anIpAddressMatchesOnlyItself() {
+        assertTrue(web("192.168.1.10", "URL" to "http://192.168.1.10/admin"))
+        assertFalse(web("192.168.1.10", "URL" to "168.1.10"))
     }
 
     @Test

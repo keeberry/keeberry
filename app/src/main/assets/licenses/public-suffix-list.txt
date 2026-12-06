@@ -1,0 +1,8 @@
+Public Suffix List
+
+publicsuffix/public_suffix_list.dat is Mozilla's Public Suffix List, published at
+https://publicsuffix.org/list/public_suffix_list.dat, unchanged. Its first lines name the version.
+To update it, replace the file with the one at that address.
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
+the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.

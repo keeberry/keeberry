@@ -98,6 +98,9 @@ running Android 9 or later.
 - On a page sent unencrypted, over http, autofill suggests only entries whose address starts with
   http://, and shows http:// before the website, since anyone on the network could have written
   the page
+- Autofill suggests an entry on a website's subdomains only within the name its owner registered,
+  as Mozilla's Public Suffix List tells, so an entry for github.io or co.uk isn't offered on the
+  sites anyone can make under them
 - Biometric unlock keeps the master password encrypted with an Android Keystore key that only a
   strong biometric can use, and that's deleted when a new biometric is enrolled on the device
 - Android backups are turned off, so app data isn't copied to the cloud
@@ -162,7 +165,8 @@ Apache 2.0, and depends on [Bouncy Castle](https://www.bouncycastle.org/) (MIT l
 [Yubico YubiKit](https://github.com/Yubico/yubikit-android), [ZXing](https://github.com/zxing/zxing) and
 Android Jetpack (Apache 2.0).
 It bundles the Google Sans Flex, Inter and Roboto fonts, used under the SIL Open Font License 1.1,
-and the [EFF's large wordlist](https://www.eff.org/dice) for passphrases, used under CC BY 3.0 US;
+the [EFF's large wordlist](https://www.eff.org/dice) for passphrases, used under CC BY 3.0 US, and
+Mozilla's [Public Suffix List](https://publicsuffix.org/), used under the Mozilla Public License 2.0;
 their licenses are in [`app/src/main/assets/licenses`](app/src/main/assets/licenses).
 
 KeeBerry is an independent project and isn't affiliated with KeePass or Yubico.

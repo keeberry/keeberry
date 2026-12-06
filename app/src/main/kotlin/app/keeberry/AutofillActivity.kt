@@ -29,7 +29,9 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import app.keeberry.autofill.AutofillRequest
+import app.keeberry.autofill.AutofillTarget
 import app.keeberry.autofill.KeeBerryAutofillService
+import app.keeberry.autofill.PublicSuffixes
 import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.ui.AutofillDatabaseScreen
@@ -39,6 +41,7 @@ import app.keeberry.ui.DeviceUnlockState
 import app.keeberry.ui.KeeBerryTheme
 import app.keeberry.ui.UnlockScreen
 import app.keeberry.ui.UnlockState
+import kotlin.concurrent.thread
 
 /**
  * Fills a login form in another app with an entry's username and password. [KeeBerryAutofillService]
@@ -58,6 +61,8 @@ class AutofillActivity : ThemedActivity() {
     private val main = Handler(Looper.getMainLooper())
     private val giveUpLater = Runnable(::cancel)
     private var listeningForScreenOff = false
+    /** The public suffixes, which only a website's entries are matched by. */
+    private val suffixes = lazy { PublicSuffixes.load(applicationContext) }
 
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) = cancel()
@@ -76,6 +81,9 @@ class AutofillActivity : ThemedActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         request = AutofillRequest.from(intent) ?: return finish()
+        // A website's entries are matched by the public suffixes, so they're read while the database
+        // unlocks, rather than when its entries show.
+        if (request.target is AutofillTarget.Web) thread(name = "PublicSuffixes") { suffixes.value }
         choice = ViewModelProvider(this)[AutofillViewModel::class.java]
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
@@ -167,7 +175,7 @@ class AutofillActivity : ThemedActivity() {
 
     private fun nameOf(database: RecentDatabases.Recent) = database.name.ifBlank { database.uri.lastPathSegment.orEmpty() }
 
-    private fun suggested(entry: DatabaseEntry) = request.target.matches(entry.fields.map { it.name to it.text() })
+    private fun suggested(entry: DatabaseEntry) = request.target.matches(entry.fields.map { it.name to it.text() }, suffixes)
 
     /** The view model of [database]'s unlock, one for each database, so each starts with an empty form. */
     private fun modelFor(database: RecentDatabases.Recent): DatabaseViewModel =
