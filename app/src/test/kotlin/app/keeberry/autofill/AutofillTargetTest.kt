@@ -24,6 +24,27 @@ class AutofillTargetTest {
         assertNull(AutofillTarget.hostOf("not an address"))
         assertEquals("localhost", AutofillTarget.hostOf("http://localhost:8080"))
         assertEquals("nas", AutofillTarget.hostOf("nas"))
+        assertEquals("example.com", AutofillTarget.hostOf("HTTPS://Example.com"))
+        assertEquals("example.com", AutofillTarget.hostOf("//example.com/login"))
+    }
+
+    @Test
+    fun readsAHostWithAPortButNoScheme() {
+        assertEquals("example.com", AutofillTarget.hostOf("example.com:8443/login"))
+        assertEquals("nas", AutofillTarget.hostOf("nas:5000"))
+        assertEquals("localhost", AutofillTarget.hostOf("localhost:8080?next=/"))
+    }
+
+    @Test
+    fun anAddressOfAnotherKindNamesNoWebsite() {
+        // Each names a host, but not as a website: an email address, a command, another service.
+        assertNull(AutofillTarget.hostOf("mailto:alice@example.com"))
+        assertNull(AutofillTarget.hostOf("cmd://putty.exe -ssh admin@example.com"))
+        assertNull(AutofillTarget.hostOf("ssh://admin@example.com"))
+        assertNull(AutofillTarget.hostOf("ftp://example.com"))
+        assertNull(AutofillTarget.hostOf("tel:+15551234567"))
+        assertFalse(web("example.com", "URL" to "mailto:alice@example.com"))
+        assertFalse(web("example.com", "URL" to "cmd://putty.exe -ssh admin@example.com"))
     }
 
     @Test

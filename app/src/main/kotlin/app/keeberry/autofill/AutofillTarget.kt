@@ -69,6 +69,9 @@ internal sealed interface AutofillTarget {
         private const val ANDROID_APP_SCHEME = "androidapp://"
         private const val HTTP = "http://"
         private const val HTTPS = "https://"
+        private val WEB_SCHEMES = setOf("http", "https")
+        /** An address's scheme, such as "https:" or "mailto:", but not a host's port, as in "nas:5000/". */
+        private val SCHEME = Regex("""^([a-zA-Z][a-zA-Z0-9+.-]*):(?!\d+(?:[/?#]|$))""")
         private val NUMBERED_URL = Regex("""(URL|KP2A_URL)(_\d+)?""")
         private val NUMBERED_APP = Regex("""AndroidApp(_\d+)?""")
 
@@ -80,14 +83,16 @@ internal sealed interface AutofillTarget {
         private fun isHttp(address: String) = address.trim().startsWith(HTTP, ignoreCase = true)
 
         /**
-         * The host an entry's address names, as [normalHost] gives it, or null for an app link or text
-         * that isn't an address. A bare "example.com/login" counts as a web address, and so does a
-         * local name such as "nas" or "localhost".
+         * The host a website's address names, as [normalHost] gives it, or null for text that isn't
+         * one: an address of another kind, such as an app link, an email address or KeePass's cmd://
+         * commands, which name a host that isn't a website's. An address without a scheme counts as a
+         * website's, such as "example.com/login", "nas:5000" or a local name like "localhost".
          */
         fun hostOf(address: String): String? {
             val trimmed = address.trim()
-            if (trimmed.isEmpty() || trimmed.startsWith(ANDROID_APP_SCHEME, ignoreCase = true)) return null
-            val rest = trimmed.substringAfter("://", trimmed)
+            val scheme = SCHEME.find(trimmed)
+            if (scheme != null && scheme.groupValues[1].lowercase() !in WEB_SCHEMES) return null
+            val rest = (if (scheme == null) trimmed else trimmed.substring(scheme.range.last + 1)).removePrefix("//")
             val authority = rest.takeWhile { it != '/' && it != '?' && it != '#' }.substringAfterLast('@')
             val host = if (authority.startsWith('[')) authority.substringBefore(']') + "]" else authority.substringBefore(':')
             return normalHost(host).takeIf { it.startsWith('[') || (it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '.' || c == '-' }) }
