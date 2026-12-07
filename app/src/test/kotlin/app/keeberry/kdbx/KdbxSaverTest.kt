@@ -808,6 +808,46 @@ class KdbxSaverTest {
     }
 
     @Test
+    fun refusesToDeleteAGroupThatHoldsTheRecycleBin() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val key = database.key!!
+            val work = database.groups.single { it.path == "Passwords / Work" }
+            // In Work itself or a group inside it, and with the bin turned on or off.
+            for ((deeper, off) in listOf(false to false, true to false, false to true)) {
+                val nested = withBinInWork(original, key, deeper, off)
+                assertThrows(GroupHoldsBinException::class.java) { saver.edit(nested, key) { deleteGroup(it, work.uuid) } }
+            }
+            // A group beside the bin is deleted into it as ever, and the group holding both stays.
+            val nested = withBinInWork(original, key, deeper = false, off = false)
+            val spare = reader.open(nested.inputStream(), password()).use { opened -> opened.groups.single { it.name == "Spare" } }
+            saver.open(saver.edit(nested, key) { deleteGroup(it, spare.uuid) }, key).use { reopened ->
+                assertTrue(reopened.binnedGroups.any { it.uuid.contentEquals(spare.uuid) })
+                assertEquals(listOf("Passwords", "Passwords / Work"), reopened.groups.map { it.path })
+                assertEquals("Passwords / Work", reopened.entries.single { it.title == "Work entry" }.group)
+                assertEquals(database.binned.map { it.title }.sorted(), reopened.binned.map { it.title }.sorted())
+            }
+        }
+    }
+
+    @Test
+    fun marksTheGroupsThatHoldTheRecycleBin() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            // The bin is in the root group, as KeePass creates it.
+            assertEquals(listOf(true, false), database.groups.map { it.holdsRecycleBin })
+            for (deeper in listOf(false, true)) {
+                reader.open(withBinInWork(original, database.key!!, deeper, off = false).inputStream(), password()).use { nested ->
+                    val holding = nested.groups.filter { it.holdsRecycleBin }.map { it.path }
+                    val expected = listOf("Passwords", "Passwords / Work") + if (deeper) listOf("Passwords / Work / Inner") else emptyList()
+                    assertEquals(expected, holding)
+                    assertFalse(nested.groups.single { it.name == "Spare" }.holdsRecycleBin)
+                }
+            }
+        }
+    }
+
+    @Test
     fun deletingAGroupInTheBinDeletesItAndItsEntriesForGood() {
         val original = bytes("recycle-bin.kdbx")
         open("recycle-bin.kdbx").use { database ->
@@ -843,6 +883,31 @@ class KdbxSaverTest {
                 add("UUID", Base64.getEncoder().encodeToString(ByteArray(16) { 3 }))
                 add("Name", "Banking")
             }
+        }
+    }
+
+    /**
+     * recycle-bin.kdbx with its recycle bin moved into the group Work, as KeePass apps let it be, or
+     * [deeper] into a group Inner inside Work, and turned [off] if asked. Work also gets an empty
+     * group Spare beside it.
+     */
+    private fun withBinInWork(original: ByteArray, key: KdbxKey, deeper: Boolean, off: Boolean): ByteArray = rewrite(original, key) { document ->
+        val all = groups(document.root)
+        val bin = all.single { it.child("Name")?.text == "Recycle Bin" }
+        val work = all.single { it.child("Name")?.text == "Work" }
+        all.single { group -> group.children.any { it === bin } }.children.remove(bin)
+        val target = if (!deeper) work else work.add("Group").apply {
+            add("UUID", Base64.getEncoder().encodeToString(ByteArray(16) { 5 }))
+            add("Name", "Inner")
+        }
+        target.children.add(bin)
+        work.add("Group").apply {
+            add("UUID", Base64.getEncoder().encodeToString(ByteArray(16) { 6 }))
+            add("Name", "Spare")
+        }
+        if (off) {
+            val meta = document.root.child("Meta")!!
+            (meta.child("RecycleBinEnabled") ?: meta.add("RecycleBinEnabled")).text = "False"
         }
     }
 

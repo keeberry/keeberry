@@ -83,7 +83,8 @@ internal class DatabaseEntry(
 
 /**
  * A group an entry can be put in. [path] names it with its parents; [depth] is 0 for the root group,
- * whose [parent] is null. [entries] counts the entries in it, at any depth.
+ * whose [parent] is null. [entries] counts the entries in it, at any depth. [holdsRecycleBin] says
+ * the recycle bin is in it, at any depth, which keeps it from being deleted.
  */
 internal class DatabaseGroup(
     val uuid: ByteArray,
@@ -92,6 +93,7 @@ internal class DatabaseGroup(
     val name: String = path.substringAfterLast(" / "),
     val parent: ByteArray? = null,
     val entries: Int = 0,
+    val holdsRecycleBin: Boolean = false,
 ) {
     val key: String get() = uuid.hexString()
 }

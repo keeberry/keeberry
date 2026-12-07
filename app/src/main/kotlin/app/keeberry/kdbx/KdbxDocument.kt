@@ -331,6 +331,12 @@ internal class GroupMissingException : Exception()
 internal class BinChangedException : Exception()
 
 /**
+ * Thrown when the group to delete holds the recycle bin, which it can't be deleted into, and which
+ * deleting it for good would empty without a word.
+ */
+internal class GroupHoldsBinException : Exception()
+
+/**
  * Thrown when an entry was to move to the recycle bin, but the database stopped using one since,
  * so deleting it now would delete it for good.
  */
@@ -887,7 +893,9 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
      * Deletes the group [uuid] with everything in it, as KeePass does: it moves to the recycle bin,
      * which is created if the database has none yet. With the recycle bin turned off, or for a group
      * already in it, the group and all it holds are removed and listed under the deleted objects. The
-     * root group and the recycle bin itself can't be deleted this way.
+     * root group and the recycle bin itself can't be deleted this way, and a group the bin is in,
+     * which may have been moved there elsewhere since the group was shown, throws
+     * [GroupHoldsBinException], whether the bin is turned on or off.
      */
     fun deleteGroup(document: KdbxDocument, uuid: ByteArray) {
         val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
@@ -898,8 +906,11 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val parent = path[path.size - 2]
         val meta = document.root.child("Meta")
         val time = documentTime(document.header, now())
-        val named = meta?.let(::named)?.let { findGroup(top, it) }
+        val binUuid = meta?.let(::named)
+        val named = binUuid?.let { findGroup(top, it) }
         require(group !== named) { "The recycle bin can't be deleted into itself" }
+        // Moved into the bin, the group would hold itself and drop out of the file with all it holds.
+        if (binUuid != null && group.childrenNamed("Group").any { findGroup(it, binUuid) != null }) throw GroupHoldsBinException()
         val useBin = meta != null && meta.child("RecycleBinEnabled")?.text?.trim()?.equals("false", ignoreCase = true) != true
         if (useBin) {
             val bin = recycleBin(meta, top, time)

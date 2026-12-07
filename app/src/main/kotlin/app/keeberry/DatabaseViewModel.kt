@@ -42,6 +42,7 @@ import app.keeberry.kdbx.RecycleBinOffException
 import app.keeberry.kdbx.VersionKey
 import app.keeberry.kdbx.EntryChangedException
 import app.keeberry.kdbx.EntryMissingException
+import app.keeberry.kdbx.GroupHoldsBinException
 import app.keeberry.kdbx.GroupMissingException
 import app.keeberry.kdbx.KdbxKey
 import app.keeberry.kdbx.KdbxSaver
@@ -866,10 +867,14 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         }
     }
 
-    /** Deletes the group the delete dialog names, into the recycle bin when the database uses one. */
+    /**
+     * Deletes the group the delete dialog names, into the recycle bin when the database uses one. A
+     * group that holds the recycle bin isn't deleted, as the dialog explains.
+     */
     fun deleteGroup() {
         val dialog = groupDialog as? GroupDialog.Delete ?: return
         val group = dialog.group
+        if (group.holdsRecycleBin) return
         changeFile(R.string.entry_save_group_error, { current, key -> edit(current, key) { deleteGroup(it, group.uuid) } }) {
             it.group(group.key) == null
         }
@@ -1385,6 +1390,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         is AttachmentMissingException -> R.string.attachment_missing_error
         is HistoryChangedException -> R.string.history_changed_error
         is GroupMissingException -> R.string.entry_save_group_error
+        is GroupHoldsBinException -> R.string.group_delete_holds_bin_error
         is KdbxException -> when (error.failure) {
             KdbxFailure.CREDENTIALS -> R.string.entry_save_credentials_error
             KdbxFailure.LIMIT, KdbxFailure.MEMORY -> R.string.entry_save_limit_error

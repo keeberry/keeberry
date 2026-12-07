@@ -155,6 +155,8 @@
         <item quantity="one">“%1$s” and the %2$d entry in it will be deleted for good. This can’t be undone.</item>
         <item quantity="other">“%1$s” and the %2$d entries in it will be deleted for good. This can’t be undone.</item>
     </plurals>
+    <string name="group_delete_holds_bin">“%1$s” holds the recycle bin, so it can’t be deleted. Move the recycle bin out of it with another KeePass app first.</string>
+    <string name="group_delete_holds_bin_error">The recycle bin was moved into this group elsewhere, so it can’t be deleted. Move the recycle bin out of it with another KeePass app first.</string>
     <plurals name="group_binned_message">
         <item quantity="one">A deleted group with %1$d entry. Restoring it puts it back in %2$s. Deleting it for good can’t be undone.</item>
         <item quantity="other">A deleted group with %1$d entries. Restoring it puts it back in %2$s. Deleting it for good can’t be undone.</item>

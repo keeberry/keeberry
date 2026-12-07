@@ -118,10 +118,11 @@ internal fun GroupDialogs(
         }
         is GroupDialog.Delete -> {
             val group = dialog.group
-            val message = if (database.recycleBin) {
-                pluralStringResource(R.plurals.group_delete_to_bin, group.entries, group.name, group.entries)
-            } else {
-                pluralStringResource(R.plurals.group_delete_for_good, group.entries, group.name, group.entries)
+            val message = when {
+                // Deleted, it would take the bin and what's in it along, so it can't be.
+                group.holdsRecycleBin -> stringResource(R.string.group_delete_holds_bin, group.name)
+                database.recycleBin -> pluralStringResource(R.plurals.group_delete_to_bin, group.entries, group.name, group.entries)
+                else -> pluralStringResource(R.plurals.group_delete_for_good, group.entries, group.name, group.entries)
             }
             GroupDialogFrame(
                 title = stringResource(R.string.group_delete_title),
@@ -129,6 +130,7 @@ internal fun GroupDialogs(
                 confirmTag = TestTags.CONFIRM_DELETE_GROUP,
                 busy = busy,
                 error = error,
+                confirmEnabled = !group.holdsRecycleBin,
                 onConfirm = actions.onDelete,
                 onDismiss = dismiss,
             ) { Text(message) }

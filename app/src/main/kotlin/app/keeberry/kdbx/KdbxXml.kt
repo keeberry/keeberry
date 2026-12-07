@@ -483,12 +483,19 @@ private class DatabaseXml(
                 ?: allGroups.first()
             inBin.add(DatabaseEntry(pathOf(target), entry.fields, entry.uuid, target.last().uuid, entry.attachments, entry.history, entry.expires))
         }
+        // The groups the recycle bin is in, at any depth.
+        val holdingBin = if (bin == null) emptySet() else {
+            allGroups.filter { bin.contentEquals(it.last().uuid) }.flatMapTo(HashSet()) { it.dropLast(1) }
+        }
         val groups = outside.mapNotNull { chain ->
             // A group without a valid UUID can't be named in a save.
             val group = chain.last()
             val uuid = group.uuid ?: return@mapNotNull null
             if (group in repeatedGroups) return@mapNotNull null
-            DatabaseGroup(uuid, pathOf(chain), chain.size - 1, group.name, chain.getOrNull(chain.size - 2)?.uuid, group.entries)
+            DatabaseGroup(
+                uuid, pathOf(chain), chain.size - 1, group.name, chain.getOrNull(chain.size - 2)?.uuid, group.entries,
+                holdsRecycleBin = group in holdingBin,
+            )
         }
         // The bin's own subgroups, each the top of something deleted.
         val deletedGroups = if (bin == null) emptyList() else allGroups.mapNotNull { chain ->
