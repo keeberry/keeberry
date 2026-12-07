@@ -1337,7 +1337,7 @@ internal fun EntryDetails(
             val direction = LocalLayoutDirection.current
             val side = detailsSidePadding(width - padding.calculateStartPadding(direction) - padding.calculateEndPadding(direction))
             LazyColumn(
-                Modifier.fillMaxSize().padding(padding.withoutBottom()).consumeWindowInsets(padding),
+                Modifier.fillMaxSize().padding(padding.withoutBottom()).consumeWindowInsets(padding).testTag(TestTags.ENTRY_DETAILS),
                 contentPadding = PaddingValues(start = side, top = 8.dp, end = side, bottom = padding.calculateBottomPadding() + 16.dp),
                 verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
             ) {

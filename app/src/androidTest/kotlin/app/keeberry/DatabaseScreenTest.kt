@@ -364,7 +364,7 @@ class DatabaseScreenTest {
     fun attachesAFileUnderANameTheEntryDoesntUseYet() = withDatabase("attachments-modern.kdbx") { scenario ->
         unlock()
         compose.onNodeWithText("Sample entry").performClick()
-        compose.onNodeWithTag(TestTags.ADD_ATTACHMENT).performScrollTo().assertIsDisplayed()
+        compose.scrollListTo(TestTags.ENTRY_DETAILS, hasTestTag(TestTags.ADD_ATTACHMENT)).assertIsDisplayed()
         // What the file picker hands back, twice: the second copy gets a number.
         val source = Fixtures.uri("fixture.keyx")
         for (name in listOf("fixture.keyx", "fixture (2).keyx")) {
@@ -388,13 +388,13 @@ class DatabaseScreenTest {
     fun showsAPastVersionAndRestoresIt() = withDatabase("history-modern.kdbx") {
         unlock()
         compose.onNodeWithText("Renamed entry").performClick()
-        compose.onNodeWithTag(TestTags.OPEN_HISTORY).performScrollTo().performClick()
+        compose.scrollListTo(TestTags.ENTRY_DETAILS, hasTestTag(TestTags.OPEN_HISTORY)).performClick()
         compose.onNodeWithTag(TestTags.HISTORY).assertIsDisplayed()
         // The second-oldest version: alice, with the attachment KeePassXC added.
         compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.pastVersion(1))).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag(TestTags.pastVersion(1)).performScrollTo().performClick()
         compose.onNodeWithText("alice").assertIsDisplayed()
-        compose.onNodeWithTag(TestTags.attachment("note.txt")).performScrollTo().assertIsDisplayed()
+        compose.scrollListTo(TestTags.ENTRY_DETAILS, hasTestTag(TestTags.attachment("note.txt"))).assertIsDisplayed()
         compose.onNodeWithTag(TestTags.RESTORE_ENTRY).performClick()
         compose.onNodeWithText(context.getString(R.string.history_restore_message, "Renamed entry")).assertIsDisplayed()
         compose.onNodeWithTag(TestTags.CONFIRM_RESTORE_VERSION).performClick()
@@ -402,8 +402,9 @@ class DatabaseScreenTest {
         compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.HISTORY)).fetchSemanticsNodes().isEmpty() }
         waitForText("History entry")
         compose.onNodeWithText("alice").assertIsDisplayed()
-        compose.onNodeWithTag(TestTags.attachment("note.txt")).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.history_versions, 5, 5)).performScrollTo().assertIsDisplayed()
+        compose.scrollListTo(TestTags.ENTRY_DETAILS, hasTestTag(TestTags.attachment("note.txt"))).assertIsDisplayed()
+        compose.scrollListTo(TestTags.ENTRY_DETAILS, hasText(context.resources.getQuantityString(R.plurals.history_versions, 5, 5)))
+            .assertIsDisplayed()
         savedFile().use { database ->
             val entry = database.entries.single { it.title == "History entry" }
             assertEquals("alice", entry.fields.single { it.name == "UserName" }.text())
@@ -415,7 +416,7 @@ class DatabaseScreenTest {
     fun deletesAPastVersionThenTheWholeHistory() = withDatabase("history-modern.kdbx") {
         unlock()
         compose.onNodeWithText("Renamed entry").performClick()
-        compose.onNodeWithTag(TestTags.OPEN_HISTORY).performScrollTo().performClick()
+        compose.scrollListTo(TestTags.ENTRY_DETAILS, hasTestTag(TestTags.OPEN_HISTORY)).performClick()
         compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.pastVersion(0))).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag(TestTags.pastVersion(0)).performScrollTo().performClick()
         compose.onNodeWithTag(TestTags.DELETE_ENTRY).performClick()
@@ -931,7 +932,7 @@ class DatabaseScreenTest {
         unlock()
         compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
         compose.onNodeWithTag(TestTags.OPEN_SETTINGS).performClick()
-        compose.onNodeWithText(context.getString(R.string.settings_recent_limit)).assertIsDisplayed()
+        compose.scrollListTo(TestTags.SETTINGS, hasText(context.getString(R.string.settings_recent_limit))).assertIsDisplayed()
         Espresso.pressBack()
         // Still unlocked, where it was.
         compose.onNodeWithText("Second entry").assertIsDisplayed()

@@ -145,8 +145,9 @@ class StartScreenTest {
     fun opensSettingsBeforeAnyDatabase() {
         ActivityScenario.launch(MainActivity::class.java).use {
             compose.onNodeWithTag(TestTags.OPEN_SETTINGS).performClick()
-            compose.onNodeWithText(context.getString(R.string.settings_recent_limit)).assertIsDisplayed()
-            compose.onNodeWithTag(TestTags.RECENT_LIMIT).assert(hasStateDescription("${AppSettings.DEFAULT_RECENT_LIMIT}"))
+            compose.scrollListTo(TestTags.SETTINGS, hasText(context.getString(R.string.settings_recent_limit))).assertIsDisplayed()
+            compose.scrollListTo(TestTags.SETTINGS, hasTestTag(TestTags.RECENT_LIMIT))
+                .assert(hasStateDescription("${AppSettings.DEFAULT_RECENT_LIMIT}"))
             Espresso.pressBack()
             compose.onNodeWithText(context.getString(R.string.open_database)).assertIsDisplayed()
         }
@@ -159,7 +160,7 @@ class StartScreenTest {
         recents.add(Fixtures.uri("modern-argon2id.kdbx"), "Newest")
         ActivityScenario.launch(MainActivity::class.java).use {
             compose.onNodeWithTag(TestTags.OPEN_SETTINGS).performClick()
-            compose.onNodeWithTag(TestTags.RECENT_LIMIT).performSemanticsAction(SemanticsActions.SetProgress) { it(2f) }
+            compose.scrollListTo(TestTags.SETTINGS, hasTestTag(TestTags.RECENT_LIMIT)).performSemanticsAction(SemanticsActions.SetProgress) { it(2f) }
             compose.onNodeWithTag(TestTags.RECENT_LIMIT).assert(hasStateDescription("2"))
             Espresso.pressBack()
             compose.onNodeWithText("Newest").assertIsDisplayed()

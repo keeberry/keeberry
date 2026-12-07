@@ -2,10 +2,23 @@ package app.keeberry
 
 import android.os.SystemClock
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+
+/**
+ * Scrolls the lazy list tagged [list] until the node [matcher] finds is in view, and returns it. A
+ * lazy list only composes the rows on screen, so on a small screen a row further down doesn't exist
+ * yet and [performScrollTo] can't find it.
+ */
+fun ComposeTestRule.scrollListTo(list: String, matcher: SemanticsMatcher): SemanticsNodeInteraction {
+    onNodeWithTag(list).performScrollToNode(matcher)
+    return onNode(matcher)
+}
 
 /**
  * Taps a node once it has stopped moving. Typing opens the keyboard, and the centred forms slide up

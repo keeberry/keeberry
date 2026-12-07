@@ -177,6 +177,8 @@ internal object TestTags {
     fun attachment(name: String) = "attachment_$name"
     fun removeAttachment(name: String) = "remove_attachment_$name"
     const val OPEN_HISTORY = "open_history_item"
+    /** The scrolling list of an entry's details, or of a past version's. */
+    const val ENTRY_DETAILS = "entry_details_list"
     const val ENTRY_EXPIRY = "entry_expiry_item"
     const val EXPIRES = "entry_expires_switch"
     const val EXPIRY_DATE = "entry_expiry_date"
