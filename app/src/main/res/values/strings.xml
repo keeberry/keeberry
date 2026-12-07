@@ -103,6 +103,7 @@
     <string name="entry_save_permission_error">KeeBerry can only read this file. Open it again with Open database to allow changes.</string>
     <string name="entry_save_credentials_error">The database’s credentials were changed elsewhere. Lock it and unlock it again to save changes.</string>
     <string name="entry_save_missing_error">This entry was deleted elsewhere. Lock the database and unlock it again to see its current entries.</string>
+    <string name="entry_save_changed_error">A field this change sets was changed elsewhere since the entry was shown. Lock the database and unlock it again to see the entry as it is now.</string>
     <string name="entry_save_limit_error">This database is too large to save on this device.</string>
     <string name="entry_group">Group</string>
     <string name="entry_save_group_error">The chosen group was deleted elsewhere. Lock the database and unlock it again to see its current groups.</string>

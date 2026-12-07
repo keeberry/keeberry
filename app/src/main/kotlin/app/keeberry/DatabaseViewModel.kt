@@ -38,6 +38,7 @@ import app.keeberry.kdbx.ExpiryChange
 import app.keeberry.kdbx.HistoryChangedException
 import app.keeberry.kdbx.PastVersion
 import app.keeberry.kdbx.VersionKey
+import app.keeberry.kdbx.EntryChangedException
 import app.keeberry.kdbx.EntryMissingException
 import app.keeberry.kdbx.GroupMissingException
 import app.keeberry.kdbx.KdbxKey
@@ -546,10 +547,11 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         val config = Otp.fromFields(value)?.takeIf { it.type == OtpType.HOTP } ?: return
         val (name, next) = Otp.advanced(config, value)
         config.clear()
+        val base = entry.storedFields()
         val fields = entry.fields.map { field ->
             EntryField(field.name, if (field.name == name) utf8(next) else utf8(field.text()), field.protected)
         } + if (entry.fields.none { it.name == name }) listOf(EntryField(name, utf8(next), false)) else emptyList()
-        changeFile(R.string.entry_save_missing_error, { current, key -> save(current, key, uuid, fields).bytes }) { reopened ->
+        changeFile(R.string.entry_save_missing_error, { current, key -> saveChange(current, key, uuid, fields, base) }) { reopened ->
             reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.fields?.any { it.name == name && it.text() == next } == true
         }
     }
@@ -562,12 +564,23 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     fun setField(position: Int, name: String, value: String, done: (Boolean) -> Unit) {
         val entry = database?.entries?.getOrNull(position)
         val uuid = entry?.uuid ?: return done(false)
+        val base = entry.storedFields()
         val fields = entry.fields.map { field ->
             EntryField(field.name, if (field.name == name) utf8(value) else utf8(field.text()), field.protected && field.name != name)
         } + if (entry.fields.none { it.name == name }) listOf(EntryField(name, utf8(value), false)) else emptyList()
-        changeFile(R.string.entry_save_missing_error, { current, key -> save(current, key, uuid, fields).bytes }, done) { reopened ->
+        changeFile(R.string.entry_save_missing_error, { current, key -> saveChange(current, key, uuid, fields, base) }, done) { reopened ->
             reopened.entries.firstOrNull { it.uuid.contentEquals(uuid) }?.fields?.any { it.name == name && it.text() == value } == true
         }
+    }
+
+    /** The entry's fields as it holds them, to save a change to some of them over what the file holds now. */
+    private fun DatabaseEntry.storedFields(): List<EntryField> = fields.map { EntryField(it.name, utf8(it.text()), it.protected) }
+
+    /** Stores the fields of [uuid] that [fields] changes from [base], over what [current] holds. */
+    private fun KdbxSaver.saveChange(current: ByteArray, key: KdbxKey, uuid: ByteArray, fields: List<EntryField>, base: List<EntryField>): ByteArray {
+        val saved = save(current, key, uuid, fields, base = base)
+        saved.clear()
+        return saved.bytes
     }
 
     /** The entry with [key], in the list or in the recycle bin. */
@@ -885,8 +898,9 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     }
 
     /**
-     * Saves the form to the file. The file is read again first, so changes another app made since the
-     * unlock are kept, and the result is checked before it replaces the file.
+     * Saves the form to the file. The file is read again first and only what the form changed is
+     * stored in it, so changes another app made since the unlock are kept, in this entry's other
+     * fields too, and the result is checked before it replaces the file.
      */
     fun saveEditing() {
         val form = editor ?: return
@@ -897,6 +911,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         if (form.error != null) return
         val key = database.key?.copy() ?: return
         val fields = form.fields()
+        val base = form.initialFields()
         // An existing entry moves only if its group was changed.
         val group = if (form.isNew || form.groupChanged) form.group else null
         val expiry = form.expiryChange()
@@ -905,9 +920,10 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         saveJob = viewModelScope.launch {
             onWorker({
                 try {
-                    saveOnWorker(uri, key, form.uuid, fields, group, expiry)
+                    saveOnWorker(uri, key, form.uuid, fields, base, group, expiry)
                 } finally {
                     fields.forEach { it.value.fill(0) }
+                    base?.forEach { it.value.fill(0) }
                     key.close()
                 }
             }) { result ->
@@ -942,26 +958,31 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         key: KdbxKey,
         uuid: ByteArray?,
         fields: List<EntryField>,
+        base: List<EntryField>?,
         group: DatabaseGroup?,
         expiry: ExpiryChange?,
     ): Saved {
         val saver = KdbxSaver()
         val current = readFile(uri)
-        val saved = saver.save(current, key, uuid, fields, group?.uuid, expiry)
-        val reopened = saver.open(saved.bytes, key)
+        val saved = saver.save(current, key, uuid, fields, group?.uuid, expiry, base)
         try {
-            val entry = reopened.entries.firstOrNull { it.uuid.contentEquals(saved.uuid) }
-            val stored = entry != null && entry.fields.size == fields.size && fields.all { field ->
-                entry.fields.any {
-                    it.name == field.name && it.protected == field.protected && it.text() == field.value.toString(Charsets.UTF_8)
-                }
-            } && (group == null || entry.group == group.path) && (expiry == null || entry.expires == expiry.time)
-            if (!stored) throw KdbxException(KdbxFailure.CORRUPT)
-            replaceFile(uri, saved.bytes, current)
-            return Saved(reopened, saved.uuid)
-        } catch (error: Throwable) {
-            reopened.close()
-            throw error
+            val reopened = saver.open(saved.bytes, key)
+            try {
+                val entry = reopened.entries.firstOrNull { it.uuid.contentEquals(saved.uuid) }
+                val stored = entry != null && entry.fields.size == saved.fields.size && saved.fields.all { field ->
+                    entry.fields.any {
+                        it.name == field.name && it.protected == field.protected && it.text() == field.value.toString(Charsets.UTF_8)
+                    }
+                } && (group == null || entry.group == group.path) && (expiry == null || entry.expires == expiry.time)
+                if (!stored) throw KdbxException(KdbxFailure.CORRUPT)
+                replaceFile(uri, saved.bytes, current)
+                return Saved(reopened, saved.uuid)
+            } catch (error: Throwable) {
+                reopened.close()
+                throw error
+            }
+        } finally {
+            saved.clear()
         }
     }
 
@@ -1348,6 +1369,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         is SaveException -> error.messageId
         is SecurityException -> R.string.entry_save_permission_error
         is EntryMissingException, is BinChangedException -> missing
+        is EntryChangedException -> R.string.entry_save_changed_error
         is AttachmentMissingException -> R.string.attachment_missing_error
         is HistoryChangedException -> R.string.history_changed_error
         is GroupMissingException -> R.string.entry_save_group_error

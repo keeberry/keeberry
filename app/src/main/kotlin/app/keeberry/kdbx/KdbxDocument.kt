@@ -288,6 +288,42 @@ internal class ExpiryChange(val time: Long?)
 /** Thrown when the entry being edited is no longer in the database, for example deleted elsewhere. */
 internal class EntryMissingException : Exception()
 
+/** Thrown when a field an edit changes was changed elsewhere too, to another value, since the edit began. */
+internal class EntryChangedException : Exception()
+
+/**
+ * The fields an entry holding [current] gets when an edit turns [base] into [edited]: the edited
+ * value of each field the edit changes, and what the entry holds now of every other one, so changes
+ * made elsewhere since [base] was read are kept. The edited fields come first, in their order, then
+ * those only [current] has. A field changed elsewhere to another value than the edit's throws
+ * [EntryChangedException]. The result shares its values with [edited] and [current].
+ */
+internal fun mergeFields(base: List<EntryField>, edited: List<EntryField>, current: List<EntryField>): List<EntryField> {
+    val names = LinkedHashSet<String>()
+    edited.mapTo(names) { it.name }
+    current.mapTo(names) { it.name }
+    return names.flatMap { name ->
+        val was = base.filter { it.name == name }
+        val mine = edited.filter { it.name == name }
+        val now = current.filter { it.name == name }
+        when {
+            same(mine, was) -> now
+            alike(now, was) || alike(now, mine) -> mine
+            else -> throw EntryChangedException()
+        }
+    }
+}
+
+private fun same(a: List<EntryField>, b: List<EntryField>): Boolean =
+    a.size == b.size && a.indices.all { a[it].protected == b[it].protected && a[it].value.contentEquals(b[it].value) }
+
+/** Like [same], but a field that's missing and one that's empty count as the same, as a form shows both. */
+private fun alike(a: List<EntryField>, b: List<EntryField>): Boolean =
+    same(a, b) || (a.all { it.value.isEmpty() } && b.all { it.value.isEmpty() })
+
+/** What [apply] stored in an entry: its UUID, and the fields it now holds, copies the caller wipes. */
+internal class StoredEntry(val uuid: ByteArray, val fields: List<EntryField>)
+
 /** Thrown when the group chosen for a new entry is no longer in the database. */
 internal class GroupMissingException : Exception()
 
@@ -310,7 +346,9 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
     /**
      * Stores [fields] in the entry [uuid], or in a new entry when [uuid] is null. A new entry goes in
      * [group], or in the root group when that is null; an existing one moves to [group] if it's given
-     * and the entry is elsewhere. [expiry], if given, changes when it expires. Returns the entry's UUID.
+     * and the entry is elsewhere. [expiry], if given, changes when it expires. [base], if given, is
+     * what [fields] were edited from: then only the fields that differ from it are stored, and the
+     * entry keeps what it holds now of the others, as [mergeFields] says.
      */
     fun apply(
         document: KdbxDocument,
@@ -318,7 +356,8 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         fields: List<EntryField>,
         group: ByteArray? = null,
         expiry: ExpiryChange? = null,
-    ): ByteArray {
+        base: List<EntryField>? = null,
+    ): StoredEntry {
         val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
         val time = documentTime(document.header, now())
         if (uuid == null) {
@@ -329,23 +368,38 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
             setFields(entry, fields)
             expiry?.let { setExpiry(document, entry, it) }
             addEntry(target, entry)
-            return created
+            return StoredEntry(created, fields.map(::copyOf))
         }
         val path = findPath(root, uuid) ?: throw EntryMissingException()
         val entry = path.last()
-        keepHistory(document, entry)
-        setFields(entry, fields)
-        expiry?.let { setExpiry(document, entry, it) }
-        val parent = path[path.size - 2]
-        if (group != null && uuidOf(parent)?.contentEquals(group) != true) {
-            val top = root.child("Group") ?: throw KdbxException(KdbxFailure.CORRUPT)
-            val target = findGroup(top, group)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
-            move(document, entry, parent, target, time)
+        val stored = if (base == null) {
+            fields.map(::copyOf)
+        } else {
+            val current = currentFields(entry)
+            try {
+                mergeFields(base, fields, current).map(::copyOf)
+            } finally {
+                current.forEach { it.value.fill(0) }
+            }
         }
-        touch(entry, time)
-        // The version the history no longer has room for may have been the last to name an attachment.
-        dropUnusedAttachments(document)
-        return uuid
+        try {
+            keepHistory(document, entry)
+            setFields(entry, stored)
+            expiry?.let { setExpiry(document, entry, it) }
+            val parent = path[path.size - 2]
+            if (group != null && uuidOf(parent)?.contentEquals(group) != true) {
+                val top = root.child("Group") ?: throw KdbxException(KdbxFailure.CORRUPT)
+                val target = findGroup(top, group)?.takeUnless { inBin(document, top, it) } ?: throw GroupMissingException()
+                move(document, entry, parent, target, time)
+            }
+            touch(entry, time)
+            // The version the history no longer has room for may have been the last to name an attachment.
+            dropUnusedAttachments(document)
+            return StoredEntry(uuid, stored)
+        } catch (error: Throwable) {
+            stored.forEach { it.value.fill(0) }
+            throw error
+        }
     }
 
     /**
@@ -984,6 +1038,25 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         while (history.children.size > limit) history.children.removeAt(0).clear()
     }
 
+    /** The strings an entry element holds now, to merge an edit with: copies the caller wipes. */
+    private fun currentFields(entry: XmlNode): List<EntryField> {
+        val fields = mutableListOf<EntryField>()
+        try {
+            for (string in entry.childrenNamed("String")) {
+                val name = string.child("Key")?.text ?: throw KdbxException(KdbxFailure.CORRUPT)
+                val value = string.child("Value") ?: throw KdbxException(KdbxFailure.CORRUPT)
+                val secret = value.secret
+                fields.add(EntryField(name, secret?.copyOf() ?: utf8(value.text.orEmpty()), secret != null))
+            }
+            return fields
+        } catch (error: Throwable) {
+            fields.forEach { it.value.fill(0) }
+            throw error
+        }
+    }
+
+    private fun copyOf(field: EntryField) = EntryField(field.name, field.value.copyOf(), field.protected)
+
     /** Replaces the entry's strings where they were, keeping KeePass's element order. */
     private fun setFields(entry: XmlNode, fields: List<EntryField>) {
         var at = entry.children.indexOfFirst { it.name == "String" }
@@ -1054,7 +1127,10 @@ internal class KdbxSaver(
 ) {
     private val reader = KdbxReader(chaCha20 = chaCha20, checkCancelled = checkCancelled)
 
-    class Saved(val bytes: ByteArray, val uuid: ByteArray)
+    /** A saved entry change: the new file, the entry's UUID and the fields it now holds, which [clear] wipes. */
+    class Saved(val bytes: ByteArray, val uuid: ByteArray, val fields: List<EntryField>) {
+        fun clear() = fields.forEach { it.value.fill(0) }
+    }
 
     /** A database encrypted under a new master key, and that key. */
     class Rekeyed(val bytes: ByteArray, val key: KdbxKey)
@@ -1148,7 +1224,8 @@ internal class KdbxSaver(
 
     /**
      * Stores [fields] in entry [uuid], or in a new entry in [group] when it is null, and changes when it
-     * expires if [expiry] is given.
+     * expires if [expiry] is given. With [base], what [fields] were edited from, only the fields that
+     * differ from it are stored, over what the entry holds in [current].
      */
     fun save(
         current: ByteArray,
@@ -1157,10 +1234,17 @@ internal class KdbxSaver(
         fields: List<EntryField>,
         group: ByteArray? = null,
         expiry: ExpiryChange? = null,
+        base: List<EntryField>? = null,
     ): Saved {
-        var saved: ByteArray? = null
-        val bytes = rewrite(current, key) { saved = EntryEdits(random, now).apply(it, uuid, fields, group, expiry) }
-        return Saved(bytes, checkNotNull(saved))
+        var stored: StoredEntry? = null
+        val bytes = try {
+            rewrite(current, key) { stored = EntryEdits(random, now).apply(it, uuid, fields, group, expiry, base) }
+        } catch (error: Throwable) {
+            stored?.fields?.forEach { it.value.fill(0) }
+            throw error
+        }
+        val entry = checkNotNull(stored)
+        return Saved(bytes, entry.uuid, entry.fields)
     }
 
     /** Deletes entry [uuid], into the recycle bin when the database uses one. */

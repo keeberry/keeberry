@@ -148,12 +148,21 @@ internal class EntryEditor(
      * it had; new standard fields protect only the password, as KeePass does by default.
      */
     fun fields(): List<EntryField> {
-        val values = standard.map { (name, state) ->
-            val protected = original?.fields?.firstOrNull { it.name == name }?.protected ?: (name == "Password")
-            EntryField(name, utf8(state.text), protected)
-        }
+        val values = standard.map { (name, state) -> EntryField(name, utf8(state.text), protection(name)) }
         return values + custom.map { EntryField(it.name.text.toString(), utf8(it.value.text), it.protected) }
     }
+
+    /**
+     * What [fields] gave when the form opened, or null for a new entry. A save stores only the fields
+     * that differ from these, so what another app changed since in the others is kept.
+     */
+    fun initialFields(): List<EntryField>? {
+        if (original == null) return null
+        val values = standard.map { (name, _) -> EntryField(name, utf8(text(name)), protection(name)) }
+        return values + initialCustom.map { EntryField(it.initialName, utf8(it.initialValue), it.initialProtected) }
+    }
+
+    private fun protection(name: String): Boolean = original?.fields?.firstOrNull { it.name == name }?.protected ?: (name == "Password")
 
     /** The new expiry to store, or null if it's as the entry had it. */
     fun expiryChange(): ExpiryChange? = if (expiry == initialExpiry) null else ExpiryChange(expiry)

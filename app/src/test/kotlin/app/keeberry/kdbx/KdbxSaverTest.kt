@@ -215,6 +215,86 @@ class KdbxSaverTest {
     }
 
     @Test
+    fun anEditKeepsWhatAnotherAppChangedSinceInTheFieldsItLeftAlone() {
+        val original = bytes("modern-argon2id.kdbx")
+        open("modern-argon2id.kdbx").use { database ->
+            val key = database.key!!
+            val entry = database.entries.first()
+            val base = entry.entryFields()
+            // After the edit began, another app changes the password and adds a field.
+            val elsewhere = saver.save(
+                original, key, entry.uuid,
+                base.setting("Password", "changed-elsewhere") + EntryField("PIN", "1234".toByteArray(), true),
+            ).bytes
+            val saved = saver.save(elsewhere, key, entry.uuid, base.setting("Notes", "edited notes"), base = base)
+            saver.open(saved.bytes, key).use { reopened ->
+                val after = reopened.entries.single { it.uuid.contentEquals(entry.uuid) }
+                assertEquals("changed-elsewhere", after.field("Password").text())
+                assertTrue(after.field("Password").protected)
+                assertEquals("edited notes", after.field("Notes").text())
+                assertEquals("1234", after.field("PIN").text())
+                assertEquals("fixture-user", after.field("UserName").text())
+                // The fields the save reports, which the app checks the file against, are what it holds.
+                assertEquals(
+                    after.fields.map { Triple(it.name, it.text(), it.protected) },
+                    saved.fields.map { Triple(it.name, it.value.toString(Charsets.UTF_8), it.protected) },
+                )
+            }
+        }
+    }
+
+    @Test
+    fun refusesAnEditOfAFieldAnotherAppChangedSinceToAnotherValue() {
+        val original = bytes("modern-argon2id.kdbx")
+        open("modern-argon2id.kdbx").use { database ->
+            val key = database.key!!
+            val entry = database.entries.first()
+            val base = entry.entryFields()
+            val elsewhere = saver.save(original, key, entry.uuid, base.setting("Password", "changed-elsewhere")).bytes
+            assertThrows(EntryChangedException::class.java) {
+                saver.save(elsewhere, key, entry.uuid, base.setting("Password", "changed-here"), base = base)
+            }
+            // The same change made in both places is no conflict.
+            val edited = base.setting("Password", "changed-elsewhere").setting("Notes", "edited notes")
+            val saved = saver.save(elsewhere, key, entry.uuid, edited, base = base)
+            saver.open(saved.bytes, key).use { reopened ->
+                val after = reopened.entries.single { it.uuid.contentEquals(entry.uuid) }
+                assertEquals("changed-elsewhere", after.field("Password").text())
+                assertEquals("edited notes", after.field("Notes").text())
+            }
+        }
+    }
+
+    @Test
+    fun anEditRemovesTheFieldsItRemovedAndLeavesOutThoseRemovedElsewhere() {
+        val original = bytes("modern-argon2id.kdbx")
+        open("modern-argon2id.kdbx").use { database ->
+            val key = database.key!!
+            val uuid = database.entries.first().uuid!!
+            val start = database.entries.first().entryFields() +
+                EntryField("PIN", "1234".toByteArray(), true) + EntryField("Extra", "kept?".toByteArray(), false)
+            val withBoth = saver.save(original, key, uuid, start).bytes
+            saver.open(withBoth, key).use { opened ->
+                val base = opened.entries.single { it.uuid.contentEquals(uuid) }.entryFields()
+                // Another app removes one field, then an edit that began before removes the other.
+                val elsewhere = saver.save(withBoth, key, uuid, base.filter { it.name != "Extra" }).bytes
+                val saved = saver.save(elsewhere, key, uuid, base.filter { it.name != "PIN" }, base = base)
+                saver.open(saved.bytes, key).use { reopened ->
+                    assertEquals(
+                        base.map { it.name }.filter { it != "PIN" && it != "Extra" },
+                        reopened.entries.single { it.uuid.contentEquals(uuid) }.fields.map { it.name },
+                    )
+                }
+                // A field changed elsewhere since isn't removed.
+                val changed = saver.save(withBoth, key, uuid, base.setting("PIN", "5678")).bytes
+                assertThrows(EntryChangedException::class.java) {
+                    saver.save(changed, key, uuid, base.filter { it.name != "PIN" }, base = base)
+                }
+            }
+        }
+    }
+
+    @Test
     fun savesAYubiKeyDatabaseWithoutAskingTheKeyAgain() {
         val original = bytes("yubikey-modern.kdbx")
         val database = reader.open(original.inputStream(), password(), modernKeyFile(), ::modernYubiKey)
@@ -756,4 +836,11 @@ class KdbxSaverTest {
     }
 
     private fun DatabaseEntry.field(name: String): DatabaseField = fields.single { it.name == name }
+
+    private fun DatabaseEntry.entryFields(): List<EntryField> = fields.map { EntryField(it.name, it.text().toByteArray(), it.protected) }
+
+    /** These fields with [name] set to [value], keeping its protection, or added unprotected if they have none. */
+    private fun List<EntryField>.setting(name: String, value: String): List<EntryField> =
+        if (any { it.name == name }) map { if (it.name == name) EntryField(name, value.toByteArray(), it.protected) else it }
+        else this + EntryField(name, value.toByteArray(), false)
 }
