@@ -124,7 +124,7 @@ class ExpiryTest {
         val original = bytes("expiry-legacy.kdbx")
         open(original).use { database ->
             val uuid = database.entries.single { it.title == "Sample entry" }.uuid!!
-            open(saver.delete(original, database.key!!, uuid)).use { deleted ->
+            open(saver.delete(original, database.key!!, uuid, Deletion.TO_BIN)).use { deleted ->
                 assertEquals(year2020, deleted.binned.single { it.uuid.contentEquals(uuid) }.expires)
             }
         }

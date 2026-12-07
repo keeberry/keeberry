@@ -330,6 +330,40 @@ internal class GroupMissingException : Exception()
 /** Thrown when the recycle bin no longer holds the entries shown, so emptying it would lose others. */
 internal class BinChangedException : Exception()
 
+/**
+ * Thrown when an entry was to move to the recycle bin, but the database stopped using one since,
+ * so deleting it now would delete it for good.
+ */
+internal class RecycleBinOffException : Exception()
+
+/**
+ * What the user confirmed a delete as. A change made elsewhere since the entry was shown, such as
+ * deleting it there too, never makes the delete go further: above all, an entry meant for the
+ * recycle bin is never deleted for good.
+ */
+internal enum class Deletion {
+    /** An entry in the list moves to the recycle bin, where it can be restored. */
+    TO_BIN,
+
+    /** An entry in the list is deleted for good, as the database doesn't use a recycle bin. */
+    FOR_GOOD,
+
+    /** An entry in the recycle bin is deleted for good. */
+    FROM_BIN;
+
+    /** Whether [database], read again after deleting [uuid], shows it deleted as confirmed. */
+    fun isDoneIn(database: Database, uuid: ByteArray): Boolean {
+        val listed = database.entries.any { it.uuid.contentEquals(uuid) }
+        val binned = database.binned.any { it.uuid.contentEquals(uuid) }
+        return !listed && when (this) {
+            TO_BIN -> binned
+            FROM_BIN -> !binned
+            // In the bin if the database uses one again: further than that isn't asked for.
+            FOR_GOOD -> true
+        }
+    }
+}
+
 /** Thrown when an entry no longer has the attachment asked for, or the file it names is missing. */
 internal class AttachmentMissingException : Exception()
 
@@ -717,8 +751,15 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
      * Deletes the entry [uuid] as KeePass does: it moves to the recycle bin, which is created if the
      * database has none yet. With the recycle bin turned off, or for an entry already in it, the entry
      * is removed and listed under the deleted objects, so syncing with another copy doesn't restore it.
+     *
+     * The file may have changed since the user confirmed [deletion], and the delete never goes further
+     * than that. An entry meant for the bin that is in it already, moved there elsewhere directly or
+     * with its group, stays as it is; one meant for the bin of a database that no longer uses one
+     * throws [RecycleBinOffException]. An entry meant to go from the bin that has left it, restored
+     * elsewhere, throws [EntryMissingException]. An entry meant to go for good still goes to the bin
+     * if the database uses one again.
      */
-    fun delete(document: KdbxDocument, uuid: ByteArray) {
+    fun delete(document: KdbxDocument, uuid: ByteArray, deletion: Deletion) {
         val root = document.root.child("Root") ?: throw KdbxException(KdbxFailure.CORRUPT)
         val top = root.child("Group") ?: throw KdbxException(KdbxFailure.CORRUPT)
         val path = findPath(top, uuid) ?: throw EntryMissingException()
@@ -726,13 +767,18 @@ internal class EntryEdits(private val random: SecureRandom, private val now: () 
         val parent = path[path.size - 2]
         val meta = document.root.child("Meta")
         val time = documentTime(document.header, now())
-        val useBin = meta != null && meta.child("RecycleBinEnabled")?.text?.trim()?.equals("false", ignoreCase = true) != true
-        if (useBin) {
-            val bin = recycleBin(meta, top, time)
-            if (path.none { it === bin }) {
-                move(document, entry, parent, bin, time)
+        val bin = meta?.let(::named)?.let { findGroup(top, it) }
+        val binned = bin != null && path.any { it === bin }
+        if (binned) {
+            if (deletion == Deletion.TO_BIN) return
+        } else {
+            if (deletion == Deletion.FROM_BIN) throw EntryMissingException()
+            val useBin = meta != null && meta.child("RecycleBinEnabled")?.text?.trim()?.equals("false", ignoreCase = true) != true
+            if (useBin) {
+                move(document, entry, parent, recycleBin(meta, top, time), time)
                 return
             }
+            if (deletion == Deletion.TO_BIN) throw RecycleBinOffException()
         }
         parent.children.remove(entry)
         entry.clear()
@@ -1247,9 +1293,9 @@ internal class KdbxSaver(
         return Saved(bytes, entry.uuid, entry.fields)
     }
 
-    /** Deletes entry [uuid], into the recycle bin when the database uses one. */
-    fun delete(current: ByteArray, key: KdbxKey, uuid: ByteArray): ByteArray =
-        rewrite(current, key) { EntryEdits(random, now).delete(it, uuid) }
+    /** Deletes entry [uuid], into the recycle bin when the database uses one, no further than [deletion]. */
+    fun delete(current: ByteArray, key: KdbxKey, uuid: ByteArray, deletion: Deletion): ByteArray =
+        rewrite(current, key) { EntryEdits(random, now).delete(it, uuid, deletion) }
 
     /** Moves entry [uuid] out of the recycle bin, back to the group it was deleted from. */
     fun restore(current: ByteArray, key: KdbxKey, uuid: ByteArray): ByteArray =

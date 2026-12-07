@@ -111,6 +111,7 @@
     <string name="entry_delete_title">Delete entry?</string>
     <string name="entry_delete_to_bin">“%1$s” moves to the recycle bin, where you can restore it.</string>
     <string name="entry_delete_for_good">“%1$s” will be deleted for good. This can’t be undone.</string>
+    <string name="entry_delete_bin_off_error">The recycle bin was turned off elsewhere, so this entry would be deleted for good. Lock the database and unlock it again to delete it.</string>
     <string name="entry_delete">Delete</string>
     <string name="entry_deleting">Deleting…</string>
     <string name="recycle_bin">Recycle bin</string>

@@ -140,9 +140,9 @@ class AttachmentsTest {
             val others = pooled(original, key)
 
             // Deleted twice: into the recycle bin, then for good.
-            val binned = saver.edit(original, key) { delete(it, uuid) }
+            val binned = saver.edit(original, key) { delete(it, uuid, Deletion.TO_BIN) }
             assertEquals(file, others, pooled(binned, key))
-            assertEquals(file, others - 2, pooled(saver.edit(binned, key) { delete(it, uuid) }, key))
+            assertEquals(file, others - 2, pooled(saver.edit(binned, key) { delete(it, uuid, Deletion.FROM_BIN) }, key))
 
             // Deleted with everything else in the bin.
             val emptied = saver.edit(binned, key) { emptyBin(it, listOf(uuid.hexString())) }

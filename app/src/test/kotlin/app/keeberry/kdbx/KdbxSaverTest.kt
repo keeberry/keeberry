@@ -78,7 +78,7 @@ class KdbxSaverTest {
         val original = bytes("key-only.kdbx")
         keyFile().use { key ->
             reader.open(original.inputStream(), null, key).use { database ->
-                val deleted = saver.delete(original, database.key!!, database.entries.single().uuid!!)
+                val deleted = saver.delete(original, database.key!!, database.entries.single().uuid!!, Deletion.TO_BIN)
                 keyFile().use { again ->
                     reader.open(deleted.inputStream(), null, again).use { reopened ->
                         assertTrue(reopened.entries.isEmpty())
@@ -346,7 +346,7 @@ class KdbxSaverTest {
             assertEquals(listOf("Fixture group", "Fixture group / Banking"), database.groups.map { it.path })
             assertEquals(listOf(0, 1), database.groups.map { it.depth })
             // Once the recycle bin exists, it and what's in it stay out of the list.
-            val deleted = saver.delete(original, database.key!!, database.entries.first().uuid!!)
+            val deleted = saver.delete(original, database.key!!, database.entries.first().uuid!!, Deletion.TO_BIN)
             saver.open(deleted, database.key).use { reopened ->
                 assertEquals(database.groups.map { it.path }, reopened.groups.map { it.path })
             }
@@ -373,8 +373,8 @@ class KdbxSaverTest {
         val original = bytes("modern-argon2id.kdbx")
         open("modern-argon2id.kdbx").use { database ->
             val (first, second) = database.entries
-            val once = saver.delete(original, database.key!!, first.uuid!!)
-            val twice = saver.delete(once, database.key, second.uuid!!)
+            val once = saver.delete(original, database.key!!, first.uuid!!, Deletion.TO_BIN)
+            val twice = saver.delete(once, database.key, second.uuid!!, Deletion.TO_BIN)
             saver.open(twice, database.key).use { assertTrue(it.entries.isEmpty()) }
             val document = document(twice, database.key)
             val binUuid = decodeBase64(document.root.child("Meta")!!.child("RecycleBinUUID")!!.text!!)
@@ -401,7 +401,7 @@ class KdbxSaverTest {
         open("recycle-bin.kdbx").use { database ->
             assertEquals(listOf("Passwords", "Passwords / Work"), database.groups.map { it.path })
             val live = database.entries.single { it.title == "Live entry" }
-            val deleted = saver.delete(original, database.key!!, live.uuid!!)
+            val deleted = saver.delete(original, database.key!!, live.uuid!!, Deletion.TO_BIN)
             saver.open(deleted, database.key).use { reopened ->
                 assertEquals(listOf("Work entry"), reopened.entries.map { it.title })
                 assertEquals(database.groups.map { it.path }, reopened.groups.map { it.path })
@@ -428,7 +428,7 @@ class KdbxSaverTest {
             }
             val uuid = database.entries.first().uuid!!
             reader.open(off.inputStream(), password()).use { assertFalse(it.recycleBin) }
-            val deleted = saver.delete(off, database.key, uuid)
+            val deleted = saver.delete(off, database.key, uuid, Deletion.FOR_GOOD)
             val document = document(deleted, database.key)
             assertEquals(1, entries(document.root).size)
             assertTrue(groups(document.root).none { it.child("Name")?.text == "Recycle Bin" })
@@ -436,7 +436,7 @@ class KdbxSaverTest {
             assertArrayEquals(uuid, decodeBase64(record.child("UUID")!!.text!!))
             assertEquals(kdbxTime(1_700_000_000_000L), record.child("DeletionTime")!!.text)
             document.clear()
-            assertThrows(EntryMissingException::class.java) { saver.delete(deleted, database.key, uuid) }
+            assertThrows(EntryMissingException::class.java) { saver.delete(deleted, database.key, uuid, Deletion.FOR_GOOD) }
         }
     }
 
@@ -445,7 +445,7 @@ class KdbxSaverTest {
         val original = bytes("recycle-bin.kdbx")
         open("recycle-bin.kdbx").use { database ->
             val work = database.entries.single { it.title == "Work entry" }
-            val deleted = saver.delete(original, database.key!!, work.uuid!!)
+            val deleted = saver.delete(original, database.key!!, work.uuid!!, Deletion.TO_BIN)
             saver.open(deleted, database.key).use { binned ->
                 assertEquals("Passwords / Work", binned.binned.single { it.title == "Work entry" }.group)
             }
@@ -506,7 +506,7 @@ class KdbxSaverTest {
             assertEquals(0, header(original).minor)
             val banking = database.groups.single { it.depth == 1 }
             val added = saver.save(original, database.key!!, null, fields("Bank", "me", "pin"), banking.uuid)
-            val deleted = saver.delete(added.bytes, database.key, added.uuid)
+            val deleted = saver.delete(added.bytes, database.key, added.uuid, Deletion.TO_BIN)
             val document = document(deleted, database.key)
             // PreviousParentGroup is new in KDBX 4.1, so a 4.0 file doesn't get it.
             assertTrue(entries(document.root).none { it.child("PreviousParentGroup") != null })
@@ -524,7 +524,7 @@ class KdbxSaverTest {
         val original = bytes("recycle-bin.kdbx")
         open("recycle-bin.kdbx").use { database ->
             val binned = database.binned.single { it.title == "Deleted entry" }
-            val deleted = saver.delete(original, database.key!!, binned.uuid!!)
+            val deleted = saver.delete(original, database.key!!, binned.uuid!!, Deletion.FROM_BIN)
             saver.open(deleted, database.key).use { reopened ->
                 assertEquals(listOf("Old entry"), reopened.binned.map { it.title })
                 assertEquals(database.entries.size, reopened.entries.size)
@@ -533,6 +533,87 @@ class KdbxSaverTest {
             val record = document.root.child("Root")!!.child("DeletedObjects")!!.childrenNamed("DeletedObject").last()
             assertArrayEquals(binned.uuid, decodeBase64(record.child("UUID")!!.text!!))
             document.clear()
+        }
+    }
+
+    @Test
+    fun anEntryMovedToTheBinElsewhereStaysThereWhenMovedToTheBinAgain() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val key = database.key!!
+            val live = database.entries.single { it.title == "Live entry" }
+            val work = database.entries.single { it.title == "Work entry" }
+            val workGroup = database.groups.single { it.path == "Passwords / Work" }
+            // After the list was shown, another app moves one entry to the bin, and the other's group.
+            val elsewhere = saver.edit(saver.delete(original, key, live.uuid!!, Deletion.TO_BIN), key) { deleteGroup(it, workGroup.uuid) }
+            for (entry in listOf(live, work)) {
+                val deleted = saver.delete(elsewhere, key, entry.uuid!!, Deletion.TO_BIN)
+                saver.open(deleted, key).use { reopened ->
+                    val binned = reopened.binned.single { it.uuid.contentEquals(entry.uuid) }
+                    assertEquals(entry.fields.map { it.name to it.text() }, binned.fields.map { it.name to it.text() })
+                    assertTrue(Deletion.TO_BIN.isDoneIn(reopened, entry.uuid))
+                }
+                val document = document(deleted, key)
+                val records = document.root.child("Root")!!.child("DeletedObjects")?.childrenNamed("DeletedObject").orEmpty()
+                assertTrue(records.none { decodeBase64(it.child("UUID")!!.text!!).contentEquals(entry.uuid) })
+                document.clear()
+            }
+        }
+    }
+
+    @Test
+    fun refusesToMoveAnEntryToARecycleBinTurnedOffElsewhere() {
+        val original = bytes("modern-argon2id.kdbx")
+        open("modern-argon2id.kdbx").use { database ->
+            val off = rewrite(original, database.key!!) { document ->
+                val meta = document.root.child("Meta")!!
+                (meta.child("RecycleBinEnabled") ?: meta.add("RecycleBinEnabled")).text = "False"
+            }
+            assertThrows(RecycleBinOffException::class.java) {
+                saver.delete(off, database.key, database.entries.first().uuid!!, Deletion.TO_BIN)
+            }
+        }
+    }
+
+    @Test
+    fun aDeleteForGoodUsesARecycleBinTurnedOnElsewhere() {
+        val original = bytes("modern-argon2id.kdbx")
+        open("modern-argon2id.kdbx").use { database ->
+            // The list showed no recycle bin, and the file uses one now.
+            val uuid = database.entries.first().uuid!!
+            saver.open(saver.delete(original, database.key!!, uuid, Deletion.FOR_GOOD), database.key).use { reopened ->
+                assertTrue(reopened.binned.any { it.uuid.contentEquals(uuid) })
+                assertTrue(Deletion.FOR_GOOD.isDoneIn(reopened, uuid))
+            }
+        }
+    }
+
+    @Test
+    fun deletingFromTheBinAnEntryRestoredElsewhereReportsItGone() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val binned = database.binned.single { it.title == "Deleted entry" }
+            val restored = saver.restore(original, database.key!!, binned.uuid!!)
+            assertThrows(EntryMissingException::class.java) { saver.delete(restored, database.key, binned.uuid, Deletion.FROM_BIN) }
+        }
+    }
+
+    @Test
+    fun aMoveToTheBinCountsAsDoneOnlyWithTheEntryInTheBin() {
+        val original = bytes("recycle-bin.kdbx")
+        open("recycle-bin.kdbx").use { database ->
+            val key = database.key!!
+            val live = database.entries.single { it.title == "Live entry" }.uuid!!
+            val binned = database.binned.single { it.title == "Deleted entry" }.uuid!!
+            // Deleted for good, it's gone from the list but isn't where a move to the bin puts it.
+            saver.open(saver.delete(original, key, binned, Deletion.FROM_BIN), key).use { reopened ->
+                assertFalse(Deletion.TO_BIN.isDoneIn(reopened, binned))
+                assertTrue(Deletion.FROM_BIN.isDoneIn(reopened, binned))
+                assertTrue(Deletion.FOR_GOOD.isDoneIn(reopened, binned))
+            }
+            assertTrue(Deletion.TO_BIN.isDoneIn(database, binned))
+            assertFalse(Deletion.FROM_BIN.isDoneIn(database, binned))
+            for (deletion in Deletion.entries) assertFalse(deletion.isDoneIn(database, live))
         }
     }
 
@@ -572,7 +653,7 @@ class KdbxSaverTest {
         open("recycle-bin.kdbx").use { database ->
             val expected = database.binned.map { it.uuid!!.hexString() }
             // Another app deleted an entry the user hasn't seen in the bin.
-            val elsewhere = saver.delete(original, database.key!!, database.entries.first().uuid!!)
+            val elsewhere = saver.delete(original, database.key!!, database.entries.first().uuid!!, Deletion.TO_BIN)
             assertThrows(BinChangedException::class.java) { saver.emptyBin(elsewhere, database.key, expected) }
             // Emptied elsewhere already counts as changed too.
             val emptied = saver.emptyBin(original, database.key, expected)

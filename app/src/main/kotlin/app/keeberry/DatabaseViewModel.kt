@@ -32,11 +32,13 @@ import app.keeberry.kdbx.BinnedGroup
 import app.keeberry.kdbx.Database
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseGroup
+import app.keeberry.kdbx.Deletion
 import app.keeberry.kdbx.EntryField
 import app.keeberry.kdbx.EntryHistory
 import app.keeberry.kdbx.ExpiryChange
 import app.keeberry.kdbx.HistoryChangedException
 import app.keeberry.kdbx.PastVersion
+import app.keeberry.kdbx.RecycleBinOffException
 import app.keeberry.kdbx.VersionKey
 import app.keeberry.kdbx.EntryChangedException
 import app.keeberry.kdbx.EntryMissingException
@@ -1184,12 +1186,21 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     /**
      * Deletes the entry at [position] in the list, into the recycle bin when the database uses one, or
      * the one at [position] in the recycle bin when [fromBin], for good. Like a save, it reads the file
-     * again, checks the result and then replaces the file.
+     * again, checks the result and then replaces the file. It goes no further than the confirmation
+     * said, whatever changed in the file since: an entry meant for the bin isn't deleted for good.
      */
-    fun deleteEntry(position: Int, fromBin: Boolean = false) =
-        changeEntry(position, fromBin, R.string.entry_save_missing_error, KdbxSaver::delete) { reopened, uuid ->
-            reopened.entries.none { it.uuid.contentEquals(uuid) } && (!fromBin || reopened.binned.none { it.uuid.contentEquals(uuid) })
+    fun deleteEntry(position: Int, fromBin: Boolean = false) {
+        // What the confirmation said, from the database as the list shows it.
+        val deletion = when {
+            fromBin -> Deletion.FROM_BIN
+            database?.recycleBin == true -> Deletion.TO_BIN
+            else -> Deletion.FOR_GOOD
         }
+        val missing = if (fromBin) R.string.entry_restore_missing_error else R.string.entry_save_missing_error
+        changeEntry(position, fromBin, missing, { current, key, uuid -> delete(current, key, uuid, deletion) }) { reopened, uuid ->
+            deletion.isDoneIn(reopened, uuid)
+        }
+    }
 
     /** Moves the entry at [position] in the recycle bin back to its group, checked like a delete. */
     fun restoreEntry(position: Int) =
@@ -1370,6 +1381,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         is SecurityException -> R.string.entry_save_permission_error
         is EntryMissingException, is BinChangedException -> missing
         is EntryChangedException -> R.string.entry_save_changed_error
+        is RecycleBinOffException -> R.string.entry_delete_bin_off_error
         is AttachmentMissingException -> R.string.attachment_missing_error
         is HistoryChangedException -> R.string.history_changed_error
         is GroupMissingException -> R.string.entry_save_group_error
