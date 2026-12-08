@@ -36,15 +36,16 @@ internal class LoginForm(val target: AutofillTarget, val username: Int?, val pas
          * Finds the login form among [fields], or gives null if there is none, or if it's in a browser
          * that doesn't say which website it's on.
          *
-         * A form in one of the [Browsers] belongs to the website its password field is on, or its
-         * username field if it has no password field; a username field on another website, as in a
-         * frame from elsewhere, or on the same one sent another way, is left empty. A form in any
-         * other app belongs to that app, whatever website it names, so an app can't pass itself off
-         * as a site to be given its password.
+         * A form in a browser, as [isBrowser] tells by its package, belongs to the website its
+         * password field is on, or its username field if it has no password field; a username field
+         * on another website, as in a frame from elsewhere, or on the same one sent another way, is
+         * left empty. A form in any other app belongs to that app, whatever website it names, so an
+         * app can't pass itself off as a site to be given its password. [isBrowser] is asked only
+         * when there's a login form, as [Browsers.trusts] reads how the app is signed.
          */
-        fun find(packageName: String, fields: List<FormField>): LoginForm? {
+        fun find(packageName: String, fields: List<FormField>, isBrowser: (String) -> Boolean): LoginForm? {
             val login = LoginFields.find(fields) ?: return null
-            if (!Browsers.contains(packageName)) return LoginForm(AutofillTarget.App(packageName), login.username, login.password)
+            if (!isBrowser(packageName)) return LoginForm(AutofillTarget.App(packageName), login.username, login.password)
             fun pageOf(index: Int?): AutofillTarget.Web? {
                 val field = index?.let(fields::get) ?: return null
                 // A browser that doesn't say how it got the page is believed secure, as KeeBerry

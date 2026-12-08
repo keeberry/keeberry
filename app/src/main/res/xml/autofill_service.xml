@@ -2,7 +2,10 @@
 <!--
   KeeBerry's autofill service. The settings activity is where it's turned on and off.
   Browsers that don't pass their pages' login forms to autofill services themselves get the
-  framework's compatibility mode, which reads the page from its accessibility tree.
+  framework's compatibility mode, which reads the page from its accessibility tree. Each is also in
+  autofill/Browsers.kt, which believes the website a page names only when the app is the real
+  browser, by its signing key or as a system app; any other app under one of these names is filled
+  as an app.
 -->
 <autofill-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:settingsActivity="app.keeberry.MainActivity">

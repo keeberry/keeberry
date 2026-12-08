@@ -91,7 +91,9 @@ running Android 9 or later.
 - Autofill opens the database only while you choose an entry, and locks it again as soon as the form
   is filled, or when you leave or the screen turns off
 - Autofill believes the website a form names only in known browsers, and only for the login fields'
-  own page or frame, so another app can't pass itself off as a website to be given its password
+  own page or frame, so another app can't pass itself off as a website to be given its password. A
+  browser is known by its package name together with its signing certificate, or as an app that
+  came preinstalled with the system, so an app installed under a browser's name isn't believed
 - Autofill names an app by its package, which Android vouches for, never by the name the app gives
   itself, so an app calling itself "PayPal" can't be mistaken for PayPal when you fill or remember
   an entry for it

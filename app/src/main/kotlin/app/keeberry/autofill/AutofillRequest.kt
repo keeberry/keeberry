@@ -45,10 +45,11 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
 
         /**
          * Reads the login form in [structure], the screen another app asks to fill. A web page in a
-         * browser belongs to the website its login fields are on; anything else to the app showing it,
-         * as [LoginForm.find] decides. Gives null when the screen has no login fields to fill.
+         * browser, as [isBrowser] tells by package, belongs to the website its login fields are on;
+         * anything else to the app showing it, as [LoginForm.find] decides. Gives null when the
+         * screen has no login fields to fill.
          */
-        fun from(structure: AssistStructure): AutofillRequest? {
+        fun from(structure: AssistStructure, isBrowser: (String) -> Boolean): AutofillRequest? {
             val ids = mutableListOf<AutofillId>()
             val fields = mutableListOf<FormField>()
             // Each field is on the website the nearest view around it names, so a frame keeps its own.
@@ -64,7 +65,7 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
                 for (index in 0 until node.childCount) visit(node.getChildAt(index), site)
             }
             for (index in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(index).rootViewNode, null)
-            val form = LoginForm.find(structure.activityComponent.packageName, fields) ?: return null
+            val form = LoginForm.find(structure.activityComponent.packageName, fields, isBrowser) ?: return null
             return AutofillRequest(form.target, form.username?.let(ids::get), form.password?.let(ids::get))
         }
 

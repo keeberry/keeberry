@@ -13,6 +13,51 @@
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
     </queries>
+    <!--
+      Lets autofill see how each browser in autofill/Browsers.kt is signed, so it believes the website
+      a form names only from the real browser, not from an app installed under the browser's name.
+      Some, such as the captive portal login, have no launcher icon for the query above to find.
+    -->
+    <queries>
+        <package android:name="com.android.chrome" />
+        <package android:name="com.chrome.beta" />
+        <package android:name="com.chrome.dev" />
+        <package android:name="com.chrome.canary" />
+        <package android:name="org.chromium.chrome" />
+        <package android:name="com.google.android.apps.chrome" />
+        <package android:name="com.sec.android.app.sbrowser" />
+        <package android:name="com.sec.android.app.sbrowser.beta" />
+        <package android:name="com.microsoft.emmx" />
+        <package android:name="com.microsoft.emmx.beta" />
+        <package android:name="com.opera.browser" />
+        <package android:name="com.opera.browser.beta" />
+        <package android:name="com.opera.mini.native" />
+        <package android:name="com.opera.gx" />
+        <package android:name="com.brave.browser" />
+        <package android:name="com.brave.browser_beta" />
+        <package android:name="com.brave.browser_nightly" />
+        <package android:name="com.vivaldi.browser" />
+        <package android:name="com.kiwibrowser.browser" />
+        <package android:name="com.yandex.browser" />
+        <package android:name="com.ecosia.android" />
+        <package android:name="com.naver.whale" />
+        <package android:name="org.bromite.bromite" />
+        <package android:name="org.cromite.cromite" />
+        <package android:name="app.vanadium.browser" />
+        <package android:name="com.android.browser" />
+        <package android:name="com.google.android.captiveportallogin" />
+        <package android:name="org.mozilla.firefox" />
+        <package android:name="org.mozilla.firefox_beta" />
+        <package android:name="org.mozilla.fenix" />
+        <package android:name="org.mozilla.focus" />
+        <package android:name="org.mozilla.klar" />
+        <package android:name="org.mozilla.fennec_fdroid" />
+        <package android:name="io.github.forkmaintainers.iceraven" />
+        <package android:name="us.spotco.fennec_dos" />
+        <package android:name="org.torproject.torbrowser" />
+        <package android:name="org.torproject.torbrowser_alpha" />
+        <package android:name="com.duckduckgo.mobile.android" />
+    </queries>
 
     <application
         android:allowBackup="false"
