@@ -1,5 +1,6 @@
 package app.keeberry
 
+import app.keeberry.kdbx.DatabaseField
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.Base64
@@ -118,6 +119,19 @@ internal object Otp {
     /** Whether [name] is a field that holds a one-time password or its settings. */
     fun isOtpField(name: String): Boolean =
         name == FIELD || name == SEED || name == SETTINGS || name.startsWith(TIME_PREFIX) || name.startsWith(HMAC_PREFIX)
+
+    /**
+     * The one-time password an entry's [fields] hold, read from the first field of each name, or null.
+     * The entry's details and its form both start from this, so they agree on what [showsAsCode].
+     */
+    fun fromEntry(fields: List<DatabaseField>): OtpConfig? = fromFields { name -> fields.firstOrNull { it.name == name }?.text() }
+
+    /**
+     * Whether the field [name] shows as [otp], the code [fromEntry] read, rather than as a field of its
+     * own: only a field named for a one-time password, and only when there's a code to show in its
+     * place. Without one, such as an `otp` field holding backup codes, it's an ordinary field.
+     */
+    fun showsAsCode(otp: OtpConfig?, name: String): Boolean = otp != null && isOtpField(name)
 
     /** The one-time password the fields [field] returns describe, or null if there is none or it's malformed. */
     fun fromFields(field: (String) -> String?): OtpConfig? = runCatching {

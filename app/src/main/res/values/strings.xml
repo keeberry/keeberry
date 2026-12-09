@@ -99,6 +99,7 @@
     <string name="entry_keep_editing">Keep editing</string>
     <string name="entry_field_name_required">Every field needs a name.</string>
     <string name="entry_field_name_taken">Each field needs a different name, other than Title, UserName, Password, URL and Notes.</string>
+    <string name="entry_field_name_otp">The names otp, TOTP Seed and TOTP Settings, and names starting with TimeOtp- or HmacOtp-, are kept for the one-time password. Rename or remove the other fields that use them.</string>
     <string name="entry_save_error">Couldn’t save the database. The file was left as it was.</string>
     <string name="entry_save_permission_error">KeeBerry can only read this file. Open it again with Open database to allow changes.</string>
     <string name="entry_save_credentials_error">The database’s credentials were changed elsewhere. Lock it and unlock it again to save changes.</string>

@@ -11,6 +11,9 @@ import javax.crypto.Cipher
 import javax.crypto.spec.ChaCha20ParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Saving the form the way the app does: over the file as it is now, with what the form started from. */
@@ -70,6 +73,128 @@ class EntryEditorTest {
         }
     }
 
+    @Test
+    fun anOtpFieldWithoutACodeIsListedWithTheOtherFieldsAndSavesUnchanged() {
+        withEntry("otp" to "backup codes: 1234 5678") { form, current, key ->
+            val field = form.custom.single()
+            assertEquals("otp", field.name.text.toString())
+            assertFalse(field.otp)
+            assertNull(form.otp)
+            form.notes.setTextAndPlaceCursorAtEnd("edited notes")
+            reopen(save(form, current, key), key) { after ->
+                assertEquals("backup codes: 1234 5678", after.text("otp"))
+                assertEquals("edited notes", after.text("Notes"))
+            }
+        }
+    }
+
+    @Test
+    fun aLoneHmacCounterIsListedAndCanBeRemoved() {
+        withEntry("HmacOtp-Counter" to "5") { form, current, key ->
+            val field = form.custom.single()
+            assertFalse(field.otp)
+            assertNull(form.otp)
+            form.removeField(field)
+            reopen(save(form, current, key), key) { after -> assertTrue(after.fields.none { it.name == "HmacOtp-Counter" }) }
+        }
+    }
+
+    @Test
+    fun aReadableOtpFieldStaysInTheOtpSection() {
+        withEntry("otp" to LINK) { form, _, _ ->
+            assertTrue(form.custom.single().otp)
+            assertEquals("287082", form.otp?.code(59_000))
+        }
+    }
+
+    @Test
+    fun settingUpACodeKeepsListedOtpFieldsUntilTheyAreRenamedOrRemoved() {
+        withEntry("otp" to "backup codes", "HmacOtp-Counter" to "5") { form, current, key ->
+            form.setOtp(Otp.parseUri(LINK))
+            // The code goes beside what the form lists, which saving then asks to be dealt with.
+            val listed = form.custom.filterNot { it.otp }
+            assertEquals(listOf("otp" to "backup codes", "HmacOtp-Counter" to "5"), listed.map { it.name.text.toString() to it.value.text.toString() })
+            assertEquals(LINK, form.custom.single { it.otp }.value.text.toString())
+            assertEquals(R.string.entry_field_name_otp, form.problem())
+            listed[0].name.setTextAndPlaceCursorAtEnd("Backup codes")
+            assertEquals(R.string.entry_field_name_otp, form.problem())
+            form.removeField(listed[1])
+            assertNull(form.problem())
+            reopen(save(form, current, key), key) { after ->
+                assertEquals(LINK, after.text("otp"))
+                assertEquals("backup codes", after.text("Backup codes"))
+                assertTrue(after.fields.none { it.name == "HmacOtp-Counter" })
+            }
+        }
+    }
+
+    @Test
+    fun aLinkWaitingWhenTheFormOpensKeepsAListedOtpField() {
+        withEntry("otp" to "backup codes") { form, _, _ ->
+            form.applyLink(Otp.parseUri(LINK))
+            assertEquals("With OTP fields", form.title.text.toString())
+            assertEquals("backup codes", form.custom.single { !it.otp }.value.text.toString())
+            assertEquals(R.string.entry_field_name_otp, form.problem())
+            assertTrue(form.changed)
+        }
+    }
+
+    @Test
+    fun anUntouchedEntryWithOtpFieldsIsUnchanged() {
+        val entries = listOf(
+            listOf("otp" to "backup codes"),
+            listOf("HmacOtp-Counter" to "5"),
+            listOf("TimeOtp-Length" to "8"),
+            listOf("otp" to LINK, "TimeOtp-Length" to "8"),
+        )
+        for (fields in entries) {
+            withEntry(*fields.toTypedArray()) { form, _, _ ->
+                assertFalse(form.changed)
+                assertNull(form.problem())
+                // The save compares these, so none of the fields reads as changed.
+                assertEquals(form.initialFields()!!.map(::describe), form.fields().map(::describe))
+            }
+        }
+    }
+
+    @Test
+    fun aFieldNamedOtpIsListedUnlessTheEntryHasACode() {
+        withEntry { form, current, key ->
+            form.addField()
+            form.custom.last().name.setTextAndPlaceCursorAtEnd("otp")
+            form.custom.last().value.setTextAndPlaceCursorAtEnd(LINK)
+            assertNull(form.problem())
+            assertNull(form.otp)
+            // Once saved it holds a code, which the form shows in its section the next time.
+            reopen(save(form, current, key), key) { after -> assertTrue(EntryEditor(after).custom.single().otp) }
+        }
+        withEntry("otp" to LINK) { form, _, _ ->
+            form.addField()
+            form.custom.last().name.setTextAndPlaceCursorAtEnd("otp")
+            form.custom.last().value.setTextAndPlaceCursorAtEnd("backup codes")
+            assertEquals(R.string.entry_field_name_otp, form.problem())
+        }
+    }
+
+    /**
+     * Runs [check] on the form for an entry with a title, a password and [fields], added to the
+     * fixture, with the file that holds it and its key.
+     */
+    private fun withEntry(vararg fields: Pair<String, String>, check: (EntryEditor, ByteArray, KdbxKey) -> Unit) {
+        reader.open(bytes("modern-argon2id.kdbx").inputStream(), password()).use { database ->
+            val key = database.key!!
+            val stored = (listOf("Title" to "With OTP fields", "Password" to "entry-password") + fields).map { (name, value) ->
+                EntryField(name, value.toByteArray(), protected = name == "Password")
+            }
+            val created = saver.save(bytes("modern-argon2id.kdbx"), key, null, stored)
+            saver.open(created.bytes, key).use { opened ->
+                check(EntryEditor(opened.entries.single { it.uuid.contentEquals(created.uuid) }, opened.groups), created.bytes, key)
+            }
+        }
+    }
+
+    private fun describe(field: EntryField) = Triple(field.name, String(field.value), field.protected)
+
     /** What the app saves for [form] when the file holds [current]. */
     private fun save(form: EntryEditor, current: ByteArray, key: KdbxKey): KdbxSaver.Saved =
         saver.save(current, key, form.uuid, form.fields(), null, form.expiryChange(), form.initialFields())
@@ -84,4 +209,9 @@ class EntryEditorTest {
     private fun bytes(name: String): ByteArray = checkNotNull(javaClass.getResourceAsStream("/kdbx/$name")).use { it.readBytes() }
 
     private fun password(): CharArray = "fixture-only".toCharArray()
+
+    private companion object {
+        /** A time-based one-time password, written as the form stores it. */
+        const val LINK = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30&digits=6&issuer=Example&algorithm=SHA1"
+    }
 }

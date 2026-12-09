@@ -1272,13 +1272,13 @@ internal fun EntryDetails(
 ) {
     // The one-time password, if the entry has one KeeBerry can read, shows as a live code in place
     // of the fields that store it, right after the password.
-    val otp = remember(entry) { Otp.fromFields { name -> entry.fields.firstOrNull { it.name == name }?.text() } }
+    val otp = remember(entry) { Otp.fromEntry(entry.fields) }
     DisposableEffect(otp) { onDispose { otp?.clear() } }
     // Standard fields first in the order KeePass shows them, then custom fields as stored.
     // The title is the bar's; another field named Title, which KeePass wouldn't keep, still shows.
     val fields = remember(entry, otp) {
         val title = entry.fields.firstOrNull { it.name == "Title" }
-        entry.fields.filter { it !== title && (otp == null || !Otp.isOtpField(it.name)) }
+        entry.fields.filter { it !== title && !Otp.showsAsCode(otp, it.name) }
             .sortedBy { field -> STANDARD_FIELDS.indexOf(field.name).let { if (it < 0) STANDARD_FIELDS.size else it } }
     }
     val keys = remember(fields) { uniqueKeys(fields.map { it.name }) }

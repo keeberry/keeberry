@@ -148,7 +148,8 @@ internal fun EntryEditorScreen(form: EntryEditor, onSave: () -> Unit, onDiscard:
                 PlainField(form.url, R.string.field_url, enabled, keyboardType = KeyboardType.Uri)
                 PlainField(form.notes, R.string.field_notes, enabled, multiLine = true)
                 ExpiryEditor(form, enabled)
-                // The one-time password's fields show as the section above, not one by one.
+                // Fields holding a one-time password KeeBerry can read show as the section above, not
+                // one by one. Those it can't read a code from are listed here with the others.
                 val others = form.custom.filterNot { it.otp }
                 if (others.isNotEmpty()) {
                     Text(

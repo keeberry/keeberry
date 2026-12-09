@@ -26,7 +26,10 @@ internal class EntryEditor(
     startGroup: DatabaseGroup? = null,
     now: () -> Long = System::currentTimeMillis,
 ) {
-    /** A field of the entry's own, beyond the standard ones. */
+    /**
+     * A field of the entry's own, beyond the standard ones. One that's [otp] holds the one-time
+     * password, which the form shows as a code in a section of its own rather than as a field.
+     */
     class CustomField(name: String = "", value: String = "", protected: Boolean = false, val otp: Boolean = false) {
         val name = TextFieldState(name)
         val value = TextFieldState(value)
@@ -65,10 +68,15 @@ internal class EntryEditor(
      * removed rather than dropped without a word when the entry is saved.
      */
     val custom = mutableStateListOf<CustomField>().apply {
-        val standard = STANDARD.mapNotNull { name -> original?.fields?.firstOrNull { it.name == name } }
-        original?.fields?.filter { field -> standard.none { it === field } }?.forEach {
-            add(CustomField(it.name, it.text(), it.protected, otp = Otp.isOtpField(it.name)))
+        val fields = original?.fields.orEmpty()
+        val standard = STANDARD.mapNotNull { name -> fields.firstOrNull { it.name == name } }
+        // As in the entry's details, fields named for a one-time password go to its section only when
+        // KeeBerry reads a code from them. Otherwise they're listed, and can be changed, like the rest.
+        val code = Otp.fromEntry(fields)
+        fields.filter { field -> standard.none { it === field } }.forEach {
+            add(CustomField(it.name, it.text(), it.protected, otp = Otp.showsAsCode(code, it.name)))
         }
+        code?.clear()
     }
 
     /**
@@ -81,6 +89,8 @@ internal class EntryEditor(
     /**
      * Replaces any one-time password the entry had with [config], stored as KeePassXC and KeePassDX
      * store it: an `otp` field holding its otpauth:// link, hidden like a password. Null removes it.
+     * Only the fields that showed as its code go. One listed with the others stays, even if it's named
+     * for a one-time password, and [problem] asks for it to be renamed or removed before saving.
      */
     fun setOtp(config: OtpConfig?) {
         custom.filter { it.otp }.forEach(::removeField)
@@ -138,6 +148,10 @@ internal class EntryEditor(
         val names = custom.map { it.name.text.toString() }
         return when {
             names.any(String::isBlank) -> R.string.entry_field_name_required
+            // Saved beside the code, a listed field with such a name would be read as part of it, or
+            // keep it from being read, and next time it would be hidden with the code's own fields.
+            custom.any { it.otp } && custom.any { !it.otp && Otp.isOtpField(it.name.text.toString()) } ->
+                R.string.entry_field_name_otp
             names.any { it in STANDARD } || names.toSet().size != names.size -> R.string.entry_field_name_taken
             else -> null
         }
