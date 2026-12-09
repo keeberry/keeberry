@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.SecureFlagPolicy
 import app.keeberry.DatabaseClipboard
 import app.keeberry.EntryEditor
+import app.keeberry.KeepAutofillOut
 import app.keeberry.Otp
 import app.keeberry.OtpAlgorithm
 import app.keeberry.OtpConfig
@@ -267,6 +268,7 @@ private fun OtpSetupSheet(onAdd: (OtpConfig) -> Unit, onDismiss: () -> Unit) {
         properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn),
         modifier = Modifier.testTag(TestTags.OTP_SETUP),
     ) {
+        KeepAutofillOut()
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
         ) {

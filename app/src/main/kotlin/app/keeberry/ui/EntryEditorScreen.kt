@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import app.keeberry.EntryEditor
+import app.keeberry.KeepAutofillOut
 import app.keeberry.R
 import java.time.Instant
 import java.time.ZoneId
@@ -345,7 +346,10 @@ private fun ExpiryEditor(form: EntryEditor, enabled: Boolean) {
                 },
                 dismissButton = { TextButton(close, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.expiry_cancel)) } },
                 properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn),
-            ) { DatePicker(state) }
+            ) {
+                KeepAutofillOut()
+                DatePicker(state)
+            }
         }
         ExpiryPart.TIME -> {
             val state = rememberTimePickerState(chosen.hour, chosen.minute, DateFormat.is24HourFormat(LocalContext.current))
@@ -361,7 +365,10 @@ private fun ExpiryEditor(form: EntryEditor, enabled: Boolean) {
                 title = { Text(stringResource(R.string.expiry_time)) },
                 dismissButton = { TextButton(close, shapes = ButtonDefaults.shapes()) { Text(stringResource(R.string.expiry_cancel)) } },
                 properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn),
-            ) { TimePicker(state) }
+            ) {
+                KeepAutofillOut()
+                TimePicker(state)
+            }
         }
         null -> Unit
     }

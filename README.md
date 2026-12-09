@@ -103,6 +103,8 @@ running Android 9 or later.
 - Autofill suggests an entry on a website's subdomains only within the name its owner registered,
   as Mozilla's Public Suffix List tells, so an entry for github.io or co.uk isn't offered on the
   sites anyone can make under them
+- KeeBerry's own screens are kept out of autofill, so an autofill service, such as Google's, is never
+  shown your master password or what an entry holds, and never offers to save them
 - Biometric unlock keeps the master password encrypted with an Android Keystore key that only a
   strong biometric can use, and that's deleted when a new biometric is enrolled on the device
 - Android backups are turned off, so app data isn't copied to the cloud

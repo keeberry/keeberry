@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.text.format.Formatter
+import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasContentDescription
@@ -45,6 +46,7 @@ import app.keeberry.ui.TestTags
 import java.io.File
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -259,6 +261,22 @@ class DatabaseScreenTest {
         savedFile().use { database ->
             assertEquals("Passwords / Archive / Work", database.entries.single { it.title == "Work entry" }.group)
         }
+    }
+
+    @Test
+    fun keepsAutofillServicesOutOfTheScreenAndItsDialogsAndSheets() = withDatabase {
+        // Another app's autofill service, such as Google's, would be shown what's typed in each.
+        assertKeptFromAutofill(TestTags.PASSWORD)
+        unlock()
+        compose.onNodeWithTag(TestTags.MORE_OPTIONS).performClick()
+        compose.onNodeWithTag(TestTags.NEW_GROUP).performClick()
+        assertKeptFromAutofill(TestTags.GROUP_NAME)
+        Espresso.pressBack()
+        compose.onNodeWithText("Sample entry").performClick()
+        compose.onNodeWithTag(TestTags.EDIT_ENTRY).performClick()
+        assertKeptFromAutofill(TestTags.ENTRY_PASSWORD)
+        compose.onNodeWithTag(TestTags.SET_UP_OTP).performScrollTo().performClick()
+        assertKeptFromAutofill(TestTags.OTP_SECRET)
     }
 
     @Test
@@ -1071,6 +1089,14 @@ class DatabaseScreenTest {
         compose.onNodeWithTag(TestTags.PASSWORD).performTextInput(password)
         compose.onNodeWithTag(TestTags.UNLOCK).performClickWhenSettled(compose)
         waitForText(waitFor)
+    }
+
+    /** The window of the field tagged [tag] leaves it, and every view in it, out of what autofill services are given. */
+    private fun assertKeptFromAutofill(tag: String) {
+        val root = compose.onNodeWithTag(tag).fetchSemanticsNode().root as ViewRootForTest
+        var important = true
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { important = root.view.isImportantForAutofill }
+        assertFalse(tag, important)
     }
 
     /** Back from an entry's details to the list, which a wide window already shows beside them. */

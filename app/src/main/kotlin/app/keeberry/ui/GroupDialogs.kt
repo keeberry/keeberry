@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import app.keeberry.DatabaseViewModel.GroupDialog
+import app.keeberry.KeepAutofillOut
 import app.keeberry.R
 import app.keeberry.kdbx.Database
 
@@ -73,6 +74,7 @@ internal fun GroupDialogs(
             onConfirm = actions.onSaveName,
             onDismiss = dismiss,
         ) {
+            KeepAutofillOut()
             OutlinedTextField(
                 state = dialog.name,
                 enabled = !busy,
