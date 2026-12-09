@@ -93,7 +93,10 @@ running Android 9 or later.
 - Autofill believes the website a form names only in known browsers, and only for the login fields'
   own page or frame, so another app can't pass itself off as a website to be given its password. A
   browser is known by its package name together with its signing certificate, or as an app that
-  came preinstalled with the system, so an app installed under a browser's name isn't believed
+  came preinstalled with the system, so an app installed under a browser's name isn't believed.
+  Browsers that Android fills through their accessibility tree, in its compatibility mode, don't
+  say which frame a field is in or how the page was sent, so there the website is the one their
+  address bar shows, taken as https
 - Autofill names an app by its package, which Android vouches for, never by the name the app gives
   itself, so an app calling itself "PayPal" can't be mistaken for PayPal when you fill or remember
   an entry for it

@@ -48,8 +48,14 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
          * browser, as [isBrowser] tells by package, belongs to the website its login fields are on;
          * anything else to the app showing it, as [LoginForm.find] decides. Gives null when the
          * screen has no login fields to fill.
+         *
+         * In [compatibilityMode] the page comes from the browser's accessibility tree, whose views
+         * name no website. The framework reads the website from the browser's address bar instead,
+         * and names it on that view alone, beside the page rather than around it, so there it is
+         * the page every field is on. A field with a view around it naming its own website, as
+         * every field on a page a browser passes on itself has, keeps that one.
          */
-        fun from(structure: AssistStructure, isBrowser: (String) -> Boolean): AutofillRequest? {
+        fun from(structure: AssistStructure, compatibilityMode: Boolean, isBrowser: (String) -> Boolean): AutofillRequest? {
             val ids = mutableListOf<AutofillId>()
             val fields = mutableListOf<FormField>()
             // Each field is on the website the nearest view around it names, so a frame keeps its own.
@@ -64,9 +70,19 @@ internal class AutofillRequest(val target: AutofillTarget, val username: Autofil
                 }
                 for (index in 0 until node.childCount) visit(node.getChildAt(index), site)
             }
-            for (index in 0 until structure.windowNodeCount) visit(structure.getWindowNodeAt(index).rootViewNode, null)
+            // The address bar is read even while it's hidden, as a browser hides it when the page scrolls.
+            val addressBar = if (compatibilityMode) structure.roots().firstNotNullOfOrNull(::namingAWebsite) else null
+            for (root in structure.roots()) visit(root, addressBar)
             val form = LoginForm.find(structure.activityComponent.packageName, fields, isBrowser) ?: return null
             return AutofillRequest(form.target, form.username?.let(ids::get), form.password?.let(ids::get))
+        }
+
+        private fun AssistStructure.roots() = (0 until windowNodeCount).map { getWindowNodeAt(it).rootViewNode }
+
+        /** The first view in [node], itself included, that names a website, visible or not. */
+        private fun namingAWebsite(node: AssistStructure.ViewNode): AssistStructure.ViewNode? {
+            if (!node.webDomain.isNullOrBlank()) return node
+            return (0 until node.childCount).firstNotNullOfOrNull { namingAWebsite(node.getChildAt(it)) }
         }
 
         /** The field [node] describes, on the page [site] names, with the scheme it came by. */

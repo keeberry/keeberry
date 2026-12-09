@@ -31,8 +31,11 @@ import app.keeberry.RecentDatabases
 class KeeBerryAutofillService : AutofillService() {
     override fun onFillRequest(request: FillRequest, cancellationSignal: CancellationSignal, callback: FillCallback) {
         val structure = request.fillContexts.lastOrNull()?.structure
+        // Android 9 reads browsers in compatibility mode too, but doesn't say so, so any request there may be.
+        val compatibilityMode = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (request.flags and FillRequest.FLAG_COMPATIBILITY_MODE_REQUEST) != 0
         // A website is believed only from a browser that's the real app, by its signing key.
-        val form = structure?.let { AutofillRequest.from(it) { name -> Browsers.trusts(this, name) } }
+        val form = structure?.let { AutofillRequest.from(it, compatibilityMode) { name -> Browsers.trusts(this, name) } }
         // KeeBerry's own forms, such as the unlock form, aren't filled from a database.
         if (form == null || (form.target as? AutofillTarget.App)?.packageName == packageName) return callback.onSuccess(null)
         // With no database to unlock, there's nothing to offer.
