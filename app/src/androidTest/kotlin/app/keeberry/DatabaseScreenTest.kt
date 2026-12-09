@@ -1,8 +1,10 @@
 package app.keeberry
 
+import android.app.Instrumentation
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.text.format.Formatter
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -899,6 +901,36 @@ class DatabaseScreenTest {
         waitForState(scenario, Lifecycle.State.RESUMED)
         compose.onNodeWithTag(TestTags.UNLOCK).performClickWhenSettled(compose)
         waitForText("Sample entry")
+    }
+
+    @Test
+    fun anAppOpeningAnAttachmentKeepsTheDatabaseOpenOnlyUntilTheUserIsBack() = withDatabase("attachments-modern.kdbx") { scenario ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        // Stands in for the app that opens it, which the device may not have: nothing is launched.
+        val viewer = Instrumentation.ActivityMonitor(IntentFilter(Intent.ACTION_VIEW, "*/*"), null, true)
+        instrumentation.addMonitor(viewer)
+        try {
+            unlock()
+            compose.onNodeWithText("Sample entry").performClick()
+            fun openNote(times: Int) {
+                compose.onNodeWithTag(TestTags.attachment("note.txt")).performScrollTo().performClick()
+                compose.waitUntil(15_000) { viewer.hits == times }
+            }
+            openNote(1)
+            // The app showing it stops this screen, and the database stays open meanwhile.
+            scenario.moveToState(Lifecycle.State.CREATED)
+            assertEquals(Lifecycle.State.CREATED, scenario.state)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            openNote(2)
+            // Backing out of the chooser that asks which app opens it only pauses this screen.
+            scenario.moveToState(Lifecycle.State.STARTED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            // So leaving the app now locks the database right away.
+            scenario.moveToState(Lifecycle.State.CREATED)
+            assertEquals(Lifecycle.State.DESTROYED, scenario.state)
+        } finally {
+            instrumentation.removeMonitor(viewer)
+        }
     }
 
     private fun waitForState(scenario: ActivityScenario<DatabaseActivity>, state: Lifecycle.State, timeout: Long = 15_000) {

@@ -40,7 +40,10 @@ class DatabaseActivity : ThemedActivity() {
     private lateinit var model: DatabaseViewModel
     private lateinit var databaseUri: Uri
     private var pickingKey = false
-    /** Whether an attachment was just handed to another app to open, which keeps the database open a while. */
+    /**
+     * Whether an attachment was handed to another app to open since the user was last on this screen,
+     * which keeps the database open a while.
+     */
     private var viewingAttachment = false
     /** Dismisses the biometric prompt on screen, which leaving the app does. */
     private var promptSignal: CancellationSignal? = null
@@ -355,6 +358,14 @@ class DatabaseActivity : ThemedActivity() {
         lockAt = null
         // The timer stops while the device sleeps, so a deadline that passed meanwhile locks now.
         if (deadline != null && SystemClock.elapsedRealtime() >= deadline) expire()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Leaving for an app to open an attachment may only have paused this screen, so onStart didn't
+        // run: the user backed out of the chooser, or the app shows as a dialog or closed right away.
+        // Being back here ends what it keeps open all the same.
+        viewingAttachment = false
     }
 
     override fun onStop() {
