@@ -534,13 +534,22 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         if (!canEdit || editor != null) return
         val entry = position?.let { database.entries.getOrNull(it) ?: return }
         if (entry != null && entry.uuid == null) return
-        // A new entry goes in the group the list shows. A one-time password from a link goes in it.
+        // A new entry goes in the group the list shows. A one-time password from a link goes in it, or
+        // waits for the user to confirm it replaces the one the entry has.
         editor = EntryEditor(entry, database.groups, database.group(browsing)).also { form ->
-            PendingOtp.take()?.let { config ->
-                form.applyLink(config)
-                config.clear()
-            }
+            PendingOtp.take()?.let(form::receiveLink)
         }
+    }
+
+    /**
+     * Closes the form of an entry that has a one-time password the link waiting would have replaced,
+     * leaving the link to wait for another entry.
+     */
+    fun declineOtpLink() {
+        val form = editor ?: return
+        if (form.saving) return
+        form.declineLink()?.let(PendingOtp::giveBack)
+        discardEditing()
     }
 
     /**
@@ -1430,7 +1439,11 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         enrollment = null
         prompt = null
         deviceUnlockError = null
-        editor?.clear()
+        editor?.let { form ->
+            // A link the user hadn't yet said should replace the entry's one-time password waits again.
+            form.declineLink()?.let(PendingOtp::giveBack)
+            form.clear()
+        }
         editor = null
         savedEntry = null
         showingBin = false

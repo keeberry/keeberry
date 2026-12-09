@@ -12,7 +12,9 @@ import javax.crypto.spec.ChaCha20ParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -176,6 +178,70 @@ class EntryEditorTest {
         }
     }
 
+    @Test
+    fun aLinkForAnEntryWithACodeReplacesItOnlyOnceConfirmed() {
+        withEntry("otp" to LINK) { form, current, key ->
+            form.receiveLink(Otp.parseUri(OTHER_LINK))
+            // Until the user says so, the form is as the entry was.
+            assertNotNull(form.offeredLink)
+            assertEquals(LINK, form.custom.single { it.otp }.value.text.toString())
+            assertFalse(form.changed)
+            form.acceptLink()
+            assertNull(form.offeredLink)
+            assertEquals(OTHER_LINK, form.custom.single { it.otp }.value.text.toString())
+            assertTrue(form.changed)
+            reopen(save(form, current, key), key) { after -> assertEquals(OTHER_LINK, after.text("otp")) }
+        }
+    }
+
+    @Test
+    fun aDeclinedLinkIsHandedBackWholeAndTheEntryKeepsItsCode() {
+        withEntry("otp" to LINK) { form, current, key ->
+            val link = Otp.parseUri(OTHER_LINK)
+            form.receiveLink(link)
+            val declined = form.declineLink()
+            assertSame(link, declined)
+            assertNull(form.offeredLink)
+            // The caller owns it again, so it isn't wiped: it can wait for another entry.
+            assertEquals(OTHER_LINK, declined!!.uri())
+            assertFalse(form.changed)
+            form.acceptLink()
+            assertEquals(LINK, form.custom.single { it.otp }.value.text.toString())
+            form.notes.setTextAndPlaceCursorAtEnd("edited notes")
+            reopen(save(form, current, key), key) { after -> assertEquals(LINK, after.text("otp")) }
+        }
+    }
+
+    @Test
+    fun aLinkForAnEntryWithoutACodeIsAddedRightAway() {
+        withEntry { form, _, _ ->
+            val link = Otp.parseUri(OTHER_LINK)
+            form.receiveLink(link)
+            assertNull(form.offeredLink)
+            assertEquals(OTHER_LINK, form.custom.single { it.otp }.value.text.toString())
+            // The form holds the link's text, so the one handed over is wiped.
+            assertTrue(link.secret.all { it == 0.toByte() })
+        }
+        // Backup codes in an otp field aren't a code, and stay listed beside the link's.
+        withEntry("otp" to "backup codes") { form, _, _ ->
+            form.receiveLink(Otp.parseUri(OTHER_LINK))
+            assertNull(form.offeredLink)
+            assertEquals(OTHER_LINK, form.custom.single { it.otp }.value.text.toString())
+            assertEquals("backup codes", form.custom.single { !it.otp }.value.text.toString())
+        }
+    }
+
+    @Test
+    fun clearingTheFormWipesALinkStillOffered() {
+        withEntry("otp" to LINK) { form, _, _ ->
+            val link = Otp.parseUri(OTHER_LINK)
+            form.receiveLink(link)
+            form.clear()
+            assertNull(form.offeredLink)
+            assertTrue(link.secret.all { it == 0.toByte() })
+        }
+    }
+
     /**
      * Runs [check] on the form for an entry with a title, a password and [fields], added to the
      * fixture, with the file that holds it and its key.
@@ -213,5 +279,8 @@ class EntryEditorTest {
     private companion object {
         /** A time-based one-time password, written as the form stores it. */
         const val LINK = "otpauth://totp/Example:alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&period=30&digits=6&issuer=Example&algorithm=SHA1"
+
+        /** Another one, as a link a website could open while the entry already has [LINK]. */
+        const val OTHER_LINK = "otpauth://totp/Other:bob?secret=JBSWY3DPEHPK3PXP&period=30&digits=6&issuer=Other&algorithm=SHA1"
     }
 }

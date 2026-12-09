@@ -85,11 +85,13 @@ import java.time.ZoneOffset
 
 /**
  * The form for a new entry or for changing one. Closing it with changes asks first, and while it
- * saves, nothing can be changed or closed.
+ * saves, nothing can be changed or closed. A one-time password from a link that would replace the
+ * entry's own is added only once the user says so; [onDeclineLink] closes the form instead, so the
+ * link can go to another entry.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun EntryEditorScreen(form: EntryEditor, onSave: () -> Unit, onDiscard: () -> Unit) {
+internal fun EntryEditorScreen(form: EntryEditor, onSave: () -> Unit, onDiscard: () -> Unit, onDeclineLink: () -> Unit) {
     var confirming by rememberSaveable { mutableStateOf(false) }
     var generating by rememberSaveable { mutableStateOf(false) }
     val enabled = !form.saving
@@ -201,6 +203,28 @@ internal fun EntryEditorScreen(form: EntryEditor, onSave: () -> Unit, onDiscard:
                 }
             },
             // A dialog has a window of its own, which needs the screen's screenshot protection.
+            properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+        )
+    }
+    form.offeredLink?.let { link ->
+        // Going back or tapping outside doesn't replace it either.
+        AlertDialog(
+            onDismissRequest = onDeclineLink,
+            title = { Text(stringResource(R.string.otp_replace_title)) },
+            text = {
+                val label = link.label
+                Text(if (label.isEmpty()) stringResource(R.string.otp_replace_message) else stringResource(R.string.otp_replace_message_named, label))
+            },
+            confirmButton = {
+                TextButton(form::acceptLink, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.REPLACE_OTP)) {
+                    Text(stringResource(R.string.otp_replace))
+                }
+            },
+            dismissButton = {
+                TextButton(onDeclineLink, shapes = ButtonDefaults.shapes(), modifier = Modifier.testTag(TestTags.KEEP_OTP)) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         )
     }
@@ -448,7 +472,7 @@ private fun EntryEditorPreview(position: Int?, setup: EntryEditor.() -> Unit = {
         val database = previewDatabase()
         EntryEditor(position?.let(database.entries::get), database.groups).apply(setup)
     }
-    KeeBerryTheme { EntryEditorScreen(form, onSave = {}, onDiscard = {}) }
+    KeeBerryTheme { EntryEditorScreen(form, onSave = {}, onDiscard = {}, onDeclineLink = {}) }
 }
 
 @ScreenPreviews

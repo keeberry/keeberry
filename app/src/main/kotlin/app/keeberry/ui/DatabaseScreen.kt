@@ -245,6 +245,8 @@ internal fun DatabaseScreen(
     groupActions: GroupActions = GroupActions(),
     onNextOtp: (Int) -> Unit = {},
     onCancelOtp: () -> Unit = {},
+    /** Closes the form of an entry whose one-time password the waiting link would have replaced. */
+    onDeclineOtpLink: () -> Unit = {},
     attachmentActions: AttachmentActions = AttachmentActions(),
     /** The past versions of an entry, shown over the entries while they're open. */
     history: HistoryState? = null,
@@ -267,7 +269,7 @@ internal fun DatabaseScreen(
                 settingsActions.onAutofillChange,
             )
             keyChange != null -> ChangeMasterKeyScreen(keyChange, keyActions)
-            editor != null -> EntryEditorScreen(editor, onSave = onSaveEntry, onDiscard = onDiscardEntry)
+            editor != null -> EntryEditorScreen(editor, onSave = onSaveEntry, onDiscard = onDiscardEntry, onDeclineLink = onDeclineOtpLink)
             history != null -> HistoryScreen(history, browser, historyActions, attachmentActions, onLock, onDismissChange)
             browser.showingBin -> browserState.SaveableStateProvider("bin") {
                 // Registered before the panes' own, so going back from an open entry still closes it first.
@@ -685,7 +687,8 @@ private fun DatabaseBrowser(state: BrowserState, fileName: String?, actions: Bro
                         // Beside the details, the list shows which entry they belong to.
                         selection = if (detailShown) Selection(open?.let(positions::get)) else null,
                         onOpen = { position ->
-                            // With a one-time password waiting, choosing an entry opens its form with it added.
+                            // With a one-time password waiting, choosing an entry opens its form with it added,
+                            // or asks first when the entry has one of its own that it would replace.
                             if (actions.pendingOtp != null && !bin) actions.onEditEntry(position)
                             else {
                                 val key = keyOf(entries[position], position)

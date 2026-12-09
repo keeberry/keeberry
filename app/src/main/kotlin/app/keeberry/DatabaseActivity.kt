@@ -208,6 +208,7 @@ class DatabaseActivity : ThemedActivity() {
                     settings = settings.state.takeIf { settings.showing },
                     onNextOtp = model::advanceHotp,
                     onCancelOtp = PendingOtp::cancel,
+                    onDeclineOtpLink = model::declineOtpLink,
                     groupActions = GroupActions(
                         onBrowse = model::browse,
                         onOpen = model::openGroupDialog,

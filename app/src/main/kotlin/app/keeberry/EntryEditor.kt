@@ -103,6 +103,42 @@ internal class EntryEditor(
         if (isNew && title.text.isEmpty()) title.setTextAndPlaceCursorAtEnd(config.issuer)
         if (isNew && userName.text.isEmpty()) userName.setTextAndPlaceCursorAtEnd(config.account)
     }
+
+    /**
+     * A one-time password from a link that would replace the one the entry has, until the user says
+     * whether it should with [acceptLink] or [declineLink]. Meanwhile the form is as the entry was.
+     */
+    var offeredLink by mutableStateOf<OtpConfig?>(null)
+        private set
+
+    /**
+     * Takes [config], a one-time password from a link, which the form now owns. An entry without one
+     * gets it right away, as [applyLink] adds it. An entry with a code of its own keeps it until the
+     * user confirms the replacement: any website or app can open such a link, and must not be able to
+     * swap an entry's one-time password without a word.
+     */
+    fun receiveLink(config: OtpConfig) {
+        val current = otp
+        if (current == null) {
+            applyLink(config)
+            config.clear()
+            return
+        }
+        current.clear()
+        offeredLink?.clear()
+        offeredLink = config
+    }
+
+    /** Replaces the entry's one-time password with the [offeredLink]'s. */
+    fun acceptLink() {
+        val config = offeredLink ?: return
+        offeredLink = null
+        applyLink(config)
+        config.clear()
+    }
+
+    /** Hands back the [offeredLink], which the caller now owns, leaving the form as the entry was. */
+    fun declineLink(): OtpConfig? = offeredLink.also { offeredLink = null }
     private val initialCustom = custom.toList()
 
     /** Whether the entry expires, at [expiryTime]. */
@@ -182,6 +218,8 @@ internal class EntryEditor(
     fun expiryChange(): ExpiryChange? = if (expiry == initialExpiry) null else ExpiryChange(expiry)
 
     fun clear() {
+        offeredLink?.clear()
+        offeredLink = null
         standard.forEach { (_, state) -> state.clearText() }
         custom.forEach(CustomField::clear)
         initialCustom.forEach(CustomField::clear)

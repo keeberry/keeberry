@@ -75,6 +75,9 @@ internal class OtpConfig(
         if (steam) append("&encoder=steam") else append("&algorithm=").append(algorithm.uriName)
     }
 
+    /** What it names, such as "Example · alice@example.com", or an empty string if it names nothing. */
+    val label: String get() = listOf(issuer, account).filter(String::isNotBlank).joinToString(" · ")
+
     fun withCounter(counter: Long) = OtpConfig(type, secret, digits, period, counter, algorithm, steam, issuer, account)
 
     fun withLabel(issuer: String, account: String) = OtpConfig(type, secret, digits, period, counter, algorithm, steam, issuer, account)

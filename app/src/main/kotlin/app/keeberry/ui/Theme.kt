@@ -159,6 +159,8 @@ internal object TestTags {
     const val OTP_SECRET = "otp_secret"
     const val ADD_OTP = "add_otp_button"
     const val PENDING_OTP = "pending_otp"
+    const val REPLACE_OTP = "replace_otp_button"
+    const val KEEP_OTP = "keep_otp_button"
     fun lockTimeoutOption(seconds: Int) = "lock_timeout_option_$seconds"
     const val MORE_OPTIONS = "more_options_button"
     const val CHANGE_MASTER_KEY = "change_master_key_item"

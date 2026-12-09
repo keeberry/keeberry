@@ -15,7 +15,7 @@ internal object PendingOtp {
 
     /** What the link names, such as "Example · alice@example.com", for the screens to show. */
     val label: String?
-        get() = config?.let { listOf(it.issuer, it.account).filter(String::isNotBlank).joinToString(" · ") }
+        get() = config?.label
 
     fun offer(config: OtpConfig) {
         this.config?.clear()
@@ -24,6 +24,14 @@ internal object PendingOtp {
 
     /** Hands the waiting one-time password over, to an entry form that now holds it. */
     fun take(): OtpConfig? = config.also { config = null }
+
+    /**
+     * Puts back [config], handed over with [take] but not used, to wait for another entry. A link
+     * opened since is newer and stays, and [config] is wiped instead.
+     */
+    fun giveBack(config: OtpConfig) {
+        if (this.config == null) this.config = config else config.clear()
+    }
 
     fun cancel() {
         config?.clear()

@@ -331,6 +331,39 @@ class DatabaseScreenTest {
     }
 
     @Test
+    fun aLinkReplacesAnEntrysOneTimePasswordOnlyOnceConfirmed() = withDatabase(edit = { root ->
+        val second = root.child("Root")!!.child("Group")!!.childrenNamed("Entry").first { entry ->
+            entry.childrenNamed("String").any { it.child("Key")?.text == "Title" && it.child("Value")?.text == "Second entry" }
+        }
+        second.add("String").apply {
+            add("Key", "otp")
+            add("Value", "otpauth://totp/Old:carol?secret=$RFC_SECRET&issuer=Old")
+        }
+    }) {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            PendingOtp.offer(Otp.parseUri("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"))
+        }
+        unlock()
+        // The entry has a one-time password, so choosing it asks before the link's takes its place.
+        compose.onNodeWithText("Second entry").performClick()
+        compose.onNodeWithText(context.getString(R.string.otp_replace_message_named, "Example · alice")).assertIsDisplayed()
+        // Cancelling closes its form, and the link waits for another entry.
+        compose.onNodeWithTag(TestTags.KEEP_OTP).performClick()
+        compose.onAllNodes(hasTestTag(TestTags.SAVE_ENTRY)).assertCountEquals(0)
+        compose.onNodeWithTag(TestTags.PENDING_OTP).assertIsDisplayed()
+        // Replacing it, then saving, stores the link's.
+        compose.onNodeWithText("Second entry").performClick()
+        compose.onNodeWithTag(TestTags.REPLACE_OTP).performClick()
+        compose.onNodeWithTag(TestTags.SAVE_ENTRY).performClick()
+        waitForSaved()
+        compose.onAllNodes(hasTestTag(TestTags.PENDING_OTP)).assertCountEquals(0)
+        savedFile().use { database ->
+            val otp = database.entries.single { it.title == "Second entry" }.fields.single { it.name == "otp" }.text()
+            assertTrue(otp, otp.startsWith("otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP"))
+        }
+    }
+
+    @Test
     fun addsAnEntryToTheChosenGroup() = withDatabase("recycle-bin.kdbx") {
         unlock(waitFor = "Live entry")
         compose.onNodeWithTag(TestTags.NEW_ENTRY).performClick()
