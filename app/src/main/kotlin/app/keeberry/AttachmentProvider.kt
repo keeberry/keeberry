@@ -22,13 +22,9 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Hands an attachment the user opens to the app they open it in, straight from memory, so it's never
  * written to storage. Each attachment gets a URI of its own with a random name, which only the app it
- * was granted to can read, and its content is wiped when the database locks.
+ * was granted to can read, and its content is wiped when the database it came from locks.
  */
 class AttachmentProvider : ContentProvider() {
-    private class Shared(val name: String, val type: String, val content: ByteArray) {
-        @Volatile var gone = false
-    }
-
     // Reads arrive here, off the main thread, as the other app asks for them.
     private val reads: Handler by lazy { Handler(HandlerThread("attachments").apply { start() }.looper) }
 
@@ -53,14 +49,8 @@ class AttachmentProvider : ContentProvider() {
         return storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY, object : ProxyFileDescriptorCallback() {
             override fun onGetSize(): Long = shared.content.size.toLong()
 
-            override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
-                if (shared.gone) throw ErrnoException("onRead", OsConstants.EIO)
-                val content = shared.content
-                if (offset >= content.size) return 0
-                val count = minOf(size.toLong(), content.size - offset).toInt()
-                content.copyInto(data, 0, offset.toInt(), offset.toInt() + count)
-                return count
-            }
+            override fun onRead(offset: Long, size: Int, data: ByteArray): Int =
+                shared.read(offset, size, data) ?: throw ErrnoException("onRead", OsConstants.EIO)
 
             override fun onRelease() = Unit
         }, reads)
@@ -73,36 +63,80 @@ class AttachmentProvider : ContentProvider() {
 
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<String>?): Int = throw UnsupportedOperationException()
 
-    private fun find(uri: Uri): Shared? = uri.pathSegments.firstOrNull()?.let(shared::get)?.takeUnless { it.gone }
+    private fun find(uri: Uri): SharedAttachments.Shared? = uri.pathSegments.firstOrNull()?.let(shared::find)
 
     companion object {
-        private val shared = ConcurrentHashMap<String, Shared>()
-        private val random = SecureRandom()
+        private val shared = SharedAttachments()
 
         /**
-         * Shares [content], which the provider now owns and wipes, as the file [name]. The URI ends in
-         * the name, which some apps go by to tell what a file is.
+         * Shares [content], which the provider now owns and wipes once [owner] clears it, as the file
+         * [name]. The URI ends in the name, which some apps go by to tell what a file is.
          */
-        internal fun share(context: Context, name: String, content: ByteArray): Uri {
-            val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-            shared[token] = Shared(name, typeOf(name), content)
+        internal fun share(context: Context, owner: SharedAttachments.Owner, name: String, content: ByteArray): Uri {
+            val token = shared.add(owner, name, typeOf(name), content)
             return Uri.Builder().scheme("content").authority("${context.packageName}.attachments")
                 .appendPath(token).appendPath(name).build()
         }
 
-        /** Stops serving every shared attachment and wipes its content. */
-        internal fun clear() {
-            for (key in shared.keys.toList()) {
-                shared.remove(key)?.let {
-                    it.gone = true
-                    it.content.fill(0)
-                }
-            }
-        }
+        /** Stops serving the attachments [owner] shared and wipes their content. Others' stay. */
+        internal fun clear(owner: SharedAttachments.Owner) = shared.clear(owner)
 
         /** The media type the file [name] goes by, as Android knows it from the extension. */
         internal fun typeOf(name: String): String =
             MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
                 ?: "application/octet-stream"
+    }
+}
+
+/**
+ * The attachments being served, each under the random token in its URI and with the owner that shared
+ * it. Owners share and clear on the main thread while reads look attachments up on other threads.
+ */
+internal class SharedAttachments {
+    /**
+     * Whoever shares attachments, such as a database's view model, which clears its own when it locks.
+     * It's an empty token, so holding it keeps nothing else in memory.
+     */
+    class Owner
+
+    class Shared(val owner: Owner, val name: String, val type: String, val content: ByteArray) {
+        // Set as the content is wiped, so a viewer still reading gets an error, not zeroed bytes.
+        @Volatile var gone = false
+            private set
+
+        /** Copies up to [size] bytes from [offset] into [data], and says how many, or null once wiped. */
+        fun read(offset: Long, size: Int, data: ByteArray): Int? = synchronized(this) {
+            if (gone) return null
+            if (offset >= content.size) return 0
+            val count = minOf(size.toLong(), content.size - offset).toInt()
+            content.copyInto(data, 0, offset.toInt(), offset.toInt() + count)
+            count
+        }
+
+        // Under the same lock as a read, so none sees the content half wiped.
+        fun wipe() = synchronized(this) {
+            gone = true
+            content.fill(0)
+        }
+    }
+
+    private val shared = ConcurrentHashMap<String, Shared>()
+    private val random = SecureRandom()
+
+    /** Shares [content] for [owner], and returns the random token it's found by. */
+    fun add(owner: Owner, name: String, type: String, content: ByteArray): String {
+        val token = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
+        shared[token] = Shared(owner, name, type, content)
+        return token
+    }
+
+    /** The attachment shared under [token], unless it's been wiped. */
+    fun find(token: String): Shared? = shared[token]?.takeUnless { it.gone }
+
+    /** Stops serving the attachments [owner] shared and wipes their content. */
+    fun clear(owner: Owner) {
+        for ((token, attachment) in shared) {
+            if (attachment.owner === owner && shared.remove(token, attachment)) attachment.wipe()
+        }
     }
 }

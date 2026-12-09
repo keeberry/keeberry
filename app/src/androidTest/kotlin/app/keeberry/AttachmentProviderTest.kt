@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.FileInputStream
 import java.io.FileNotFoundException
+import java.io.IOException
 import java.nio.ByteBuffer
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -19,14 +20,19 @@ import org.junit.runner.RunWith
 class AttachmentProviderTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val resolver = context.contentResolver
+    private val owner = SharedAttachments.Owner()
+    private val other = SharedAttachments.Owner()
 
     @After
-    fun clear() = AttachmentProvider.clear()
+    fun clear() {
+        AttachmentProvider.clear(owner)
+        AttachmentProvider.clear(other)
+    }
 
     @Test
     fun servesASharedAttachmentFromMemoryUntilCleared() {
         val content = ByteArray(200_000) { (it * 31).toByte() }
-        val uri = AttachmentProvider.share(context, "report.pdf", content.copyOf())
+        val uri = AttachmentProvider.share(context, owner, "report.pdf", content.copyOf())
         assertEquals("application/pdf", resolver.getType(uri))
         resolver.query(uri, null, null, null, null)!!.use { cursor ->
             cursor.moveToFirst()
@@ -46,9 +52,37 @@ class AttachmentProviderTest {
         }
         assertThrows(SecurityException::class.java) { resolver.openFileDescriptor(uri, "w") }
         // Once the database locks, it's gone.
-        AttachmentProvider.clear()
+        AttachmentProvider.clear(owner)
         assertNull(resolver.getType(uri))
         assertThrows(FileNotFoundException::class.java) { resolver.openFileDescriptor(uri, "r") }
+    }
+
+    @Test
+    fun lockingOneDatabaseLeavesAnothersAttachmentsServed() {
+        val report = ByteArray(200_000) { (it * 31).toByte() }
+        val notes = ByteArray(1_000) { (it * 7).toByte() }
+        // The main app opens a report, and autofill, with a database of its own, opens notes.
+        val reportUri = AttachmentProvider.share(context, owner, "report.pdf", report.copyOf())
+        val notesUri = AttachmentProvider.share(context, other, "notes.txt", notes.copyOf())
+        resolver.openFileDescriptor(reportUri, "r")!!.use { reportDescriptor ->
+            resolver.openFileDescriptor(notesUri, "r")!!.use { notesDescriptor ->
+                // Autofill locks while viewers still have both open.
+                AttachmentProvider.clear(other)
+                FileInputStream(reportDescriptor.fileDescriptor).use { input -> assertArrayEquals(report, input.readBytes()) }
+                FileInputStream(notesDescriptor.fileDescriptor).use { input ->
+                    assertThrows(IOException::class.java) { input.readBytes() }
+                }
+            }
+        }
+        assertNull(resolver.getType(notesUri))
+        assertThrows(FileNotFoundException::class.java) { resolver.openFileDescriptor(notesUri, "r") }
+        // The main app's report is still served in full, to be opened again.
+        assertEquals("application/pdf", resolver.getType(reportUri))
+        resolver.openFileDescriptor(reportUri, "r")!!.use { descriptor ->
+            FileInputStream(descriptor.fileDescriptor).use { input -> assertArrayEquals(report, input.readBytes()) }
+        }
+        AttachmentProvider.clear(owner)
+        assertThrows(FileNotFoundException::class.java) { resolver.openFileDescriptor(reportUri, "r") }
     }
 
     @Test

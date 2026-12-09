@@ -133,6 +133,11 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     var attachmentMessage by mutableStateOf<Int?>(null)
     /** An attachment read to be opened, which the screen hands to another app, once. */
     var attachmentToView by mutableStateOf<SharedAttachment?>(null)
+    /**
+     * Owns the attachments this database hands to other apps, so locking it wipes those alone, not the
+     * ones another open database handed out.
+     */
+    private val attachmentOwner = SharedAttachments.Owner()
     /** The entry, by key, that the file picker is choosing a file to attach to. */
     var attachingTo: String? = null
     /** The attachment that a file picker is choosing a file to save it to. */
@@ -597,7 +602,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     fun openAttachment(entryKey: String, name: String, version: VersionKey? = null) =
         withAttachment(AttachmentRef(entryKey, name, version), { it }) { content ->
         val app = getApplication<Application>()
-        attachmentToView = SharedAttachment(AttachmentProvider.share(app, name, content), AttachmentProvider.typeOf(name))
+        attachmentToView = SharedAttachment(AttachmentProvider.share(app, attachmentOwner, name, content), AttachmentProvider.typeOf(name))
     }
 
     /** Writes the attachment the file picker was choosing a file for to [target]. */
@@ -1438,8 +1443,9 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         savingAttachment = null
         historyView?.clear()
         historyView = null
-        // Attachments opened in other apps stop being served.
-        AttachmentProvider.clear()
+        // Attachments opened in other apps from this database stop being served. A result still being
+        // read is dropped by finishAttachment once the database is gone, so none is shared after this.
+        AttachmentProvider.clear(attachmentOwner)
         database?.close()
         database = null
         query.clearText()
