@@ -3,10 +3,57 @@ package app.keeberry.kdbx
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.SequenceInputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import org.xml.sax.Attributes
 import org.xml.sax.SAXException
+
+/**
+ * Thrown when a KeePass database is chosen as the key file of a new master key. A key file must never
+ * change, and a database changes every time it's saved: chosen as its own key file, the very save
+ * that gives it the new key changes it, and nothing opens the database again.
+ */
+internal class DatabaseAsKeyFileException : Exception()
+
+/**
+ * Opens [keyFile] to be part of a new master key, throwing [DatabaseAsKeyFileException] if it's a
+ * KeePass database, the database being changed above all, whatever link it was chosen by. The file
+ * is opened once, so the key comes from the very bytes that were checked. Unlocking doesn't check:
+ * a database already set up that way still opens.
+ */
+internal fun openNewKeyFile(keyFile: () -> InputStream): InputStream {
+    val source = keyFile()
+    // As many bytes as tell a KDBX file, put back in front of the rest and wiped once it's closed.
+    val head = ByteArray(12)
+    try {
+        var size = 0
+        while (size < head.size) {
+            val count = source.read(head, size, head.size - size)
+            if (count == -1) break
+            size += count
+        }
+        if (size == head.size && KdbxHeader.isRecognized(ByteArrayInputStream(head))) throw DatabaseAsKeyFileException()
+        return object : SequenceInputStream(ByteArrayInputStream(head, 0, size), source) {
+            override fun close() {
+                try {
+                    super.close()
+                } finally {
+                    head.fill(0)
+                }
+            }
+        }
+    } catch (error: Throwable) {
+        head.fill(0)
+        // A file that fails to close still reports why it was refused.
+        try {
+            source.close()
+        } catch (closing: Throwable) {
+            error.addSuppressed(closing)
+        }
+        throw error
+    }
+}
 
 internal fun readKeyFile(source: InputStream): ByteArray {
     val buffer = ByteArray(8192)

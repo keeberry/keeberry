@@ -32,6 +32,7 @@
     <string name="database_corrupt_error">This database is damaged or incomplete.</string>
     <string name="database_unsupported_error">This database uses an unsupported KDBX version or encryption setting.</string>
     <string name="database_key_file_error">The selected key file is unreadable or invalid.</string>
+    <string name="key_file_is_database_error">The selected key file is a KeePass database, which changes every time it’s saved. A key file must never change, or the database can’t be opened again. Choose another file, or create a new key file.</string>
     <string name="database_limit_error">This database exceeds KeeBerry’s file or key derivation limits.</string>
     <string name="database_read_only">Read only</string>
     <string name="database_lock">Lock</string>

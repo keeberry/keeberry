@@ -30,6 +30,7 @@ import app.keeberry.kdbx.AttachmentMissingException
 import app.keeberry.kdbx.BinChangedException
 import app.keeberry.kdbx.BinnedGroup
 import app.keeberry.kdbx.Database
+import app.keeberry.kdbx.DatabaseAsKeyFileException
 import app.keeberry.kdbx.DatabaseEntry
 import app.keeberry.kdbx.DatabaseGroup
 import app.keeberry.kdbx.Deletion
@@ -1180,6 +1181,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
 
     private fun keyChangeErrorMessage(error: Throwable?): Int = when {
         error is YubiKeyException -> error.messageId
+        error is DatabaseAsKeyFileException -> R.string.key_file_is_database_error
         error is KdbxException && error.failure == KdbxFailure.KEY_FILE -> R.string.database_key_file_error
         error is KdbxException && error.failure == KdbxFailure.MEMORY -> R.string.create_database_memory_error
         else -> saveErrorMessage(error, R.string.entry_save_error)

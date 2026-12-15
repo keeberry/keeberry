@@ -138,7 +138,7 @@ internal class KdbxWriter(
      * Writes a database named [name], then closes [output]. Its master key combines whichever of
      * [password], the key file [keyFile] opens and the YubiKey's [challengeResponse] are given, the
      * same way [KdbxReader] and KeePassXC combine them. [keyFile] is read before the key derivation
-     * and closed.
+     * and closed; a KeePass database there throws [DatabaseAsKeyFileException].
      */
     fun create(
         output: OutputStream,
@@ -165,7 +165,7 @@ internal class KdbxWriter(
         val parsed = KdbxHeader.read(DataInputStream(ByteArrayInputStream(header)))
         val transformed = if (keyFile == null) {
             transformKey(parsed, password, null, argon2, JcaAesKdf, checkCancelled, challengeResponse, onStage)
-        } else keyFile().use {
+        } else openNewKeyFile(keyFile).use {
             transformKey(parsed, password, it, argon2, JcaAesKdf, checkCancelled, challengeResponse, onStage)
         }
         val encryptionKey = MessageDigest.getInstance("SHA-256").apply { update(masterSeed) }.digest(transformed)

@@ -111,6 +111,31 @@ class KdbxWriterTest {
     }
 
     @Test
+    fun refusesADatabaseAsTheKeyFile() {
+        val other = create("Other")
+        assertThrows(DatabaseAsKeyFileException::class.java) {
+            ByteArrayOutputStream().use { writer.create(it, "Personal", "secret".toCharArray(), { other.inputStream() }) }
+        }
+        // A file that also fails to close is still refused as a database.
+        val failing = object : java.io.ByteArrayInputStream(other) {
+            override fun close() = throw java.io.IOException("close failed")
+        }
+        assertThrows(DatabaseAsKeyFileException::class.java) { openNewKeyFile { failing } }
+    }
+
+    @Test
+    fun aNewKeyFileReadsWholeWhateverItsSizeAndHowItArrives() {
+        for (size in listOf(0, 1, 11, 12, 13, 32, 64, 8191, 8192, 8194)) {
+            val bytes = ByteArray(size) { (it * 7).toByte() }
+            // A stream that hands over at most three bytes at a time, as some providers' streams do.
+            val trickle = object : java.io.ByteArrayInputStream(bytes) {
+                override fun read(buffer: ByteArray, offset: Int, length: Int) = super.read(buffer, offset, minOf(length, 3))
+            }
+            assertArrayEquals(size.toString(), bytes, openNewKeyFile { trickle }.use { it.readBytes() })
+        }
+    }
+
+    @Test
     fun writesDatabasesWithoutAPassword() {
         val keyFile = newKeyFile()
         val keyOnly = ByteArrayOutputStream().also { writer.create(it, "Key", null, { keyFile.inputStream() }) }

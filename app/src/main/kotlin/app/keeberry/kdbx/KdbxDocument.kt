@@ -1196,7 +1196,8 @@ internal class KdbxSaver(
      * Encrypts [current], which [key] opens, under a new master key made of whichever of [password],
      * the key file [keyFile] opens and the YubiKey's [challengeResponse] are given, combined as
      * [KdbxReader] combines them. The KDF keeps its settings but gets a new salt, as in KeePass, and
-     * the document notes when its master key changed. [keyFile] is read and closed.
+     * the document notes when its master key changed. [keyFile] is read and closed; a KeePass
+     * database there, such as [current] itself, throws [DatabaseAsKeyFileException] before the KDF runs.
      */
     fun changeKey(
         current: ByteArray,
@@ -1216,7 +1217,7 @@ internal class KdbxSaver(
             val header = KdbxHeader.read(DataInputStream(ByteArrayInputStream(document.header.rebuilt(mapOf(11 to parameters)))))
             transformed = if (keyFile == null) {
                 transformKey(header, password, null, argon2, aesKdf, checkCancelled, challengeResponse, onStage)
-            } else keyFile().use {
+            } else openNewKeyFile(keyFile).use {
                 transformKey(header, password, it, argon2, aesKdf, checkCancelled, challengeResponse, onStage)
             }
             document.root.child("Meta")?.let { meta ->
@@ -1253,7 +1254,7 @@ internal class KdbxSaver(
             // KDBX 3 adds the YubiKey's response after the KDF, not to the composite key.
             transformed = if (keyFile == null) {
                 transformKey(header, password, null, argon2, aesKdf, checkCancelled, null, onStage)
-            } else keyFile().use {
+            } else openNewKeyFile(keyFile).use {
                 transformKey(header, password, it, argon2, aesKdf, checkCancelled, null, onStage)
             }
             val digest = MessageDigest.getInstance("SHA-256").apply {

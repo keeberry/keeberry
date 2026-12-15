@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.keeberry.kdbx.DatabaseAsKeyFileException
 import app.keeberry.kdbx.KdbxException
 import app.keeberry.kdbx.KdbxFailure
 import app.keeberry.kdbx.KdbxStage
@@ -203,6 +204,7 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
 
     private fun errorMessage(error: Throwable): Int {
         if (error is YubiKeyException) return error.messageId
+        if (error is DatabaseAsKeyFileException) return R.string.key_file_is_database_error
         return when ((error as? KdbxException)?.failure) {
             KdbxFailure.MEMORY -> R.string.create_database_memory_error
             KdbxFailure.KEY_FILE -> R.string.database_key_file_error

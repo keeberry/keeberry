@@ -723,6 +723,35 @@ class KdbxSaverTest {
         }
     }
 
+    @Test
+    fun refusesADatabaseAsTheNewKeyFileBeforeDerivingTheKey() {
+        // The database itself, which the save would change at once, as KDBX 4 and KDBX 3, and any other.
+        val cases = listOf(
+            "modern-argon2id.kdbx" to "modern-argon2id.kdbx",
+            "password.kdbx" to "password.kdbx",
+            "modern-argon2id.kdbx" to "password.kdbx",
+        )
+        for ((file, keyFile) in cases) {
+            val stages = mutableListOf<KdbxStage>()
+            val watched = KdbxSaver(chaCha20 = jvmChaCha, onStage = { stages += it })
+            open(file).use { database ->
+                assertThrows(file, DatabaseAsKeyFileException::class.java) {
+                    watched.changeKey(bytes(file), database.key!!, password(), { bytes(keyFile).inputStream() })
+                }
+            }
+            assertTrue(file, stages.none { it is KdbxStage.DerivingKey })
+        }
+        // Any other key file is opened once, so what was checked is what the key comes from, and
+        // the bytes read for the check still count: the new key opens the file.
+        val keyFile = ByteArray(32) { (it + 7).toByte() }
+        var opens = 0
+        open("modern-argon2id.kdbx").use { database ->
+            val rekeyed = saver.changeKey(bytes("modern-argon2id.kdbx"), database.key!!, null, { opens++; keyFile.inputStream() })
+            reader.open(rekeyed.bytes.inputStream(), null, keyFile.inputStream()).use { assertEquals(2, it.entries.size) }
+        }
+        assertEquals(1, opens)
+    }
+
     /** Where the salt "S" sits in encoded KDF parameters. */
     @Test
     fun readsTheGroupTreeWithItsEntriesAndTheGroupsInTheBin() {
