@@ -56,6 +56,27 @@ class KdbxReaderTest {
     }
 
     @Test
+    fun ignoresWhatFollowsAKdbx4DatabaseInItsFile() {
+        // What's left of a longer file it was written over, which KeePassXC and KeePassDX ignore too.
+        val rest = Random(2).nextBytes(5_000)
+        for (file in listOf("modern-argon2id.kdbx", "modern-argon2d-chacha.kdbx", "modern-aes-kdf.kdbx",
+            "modern-twofish.kdbx")) {
+            val bytes = fixture(file).use { it.readBytes() }
+            reader.open((bytes + rest).inputStream(), password()).use { database ->
+                assertEquals(file, 2, database.entries.size)
+                assertSampleEntry(database.entries.first())
+            }
+            // The last block, which says the database ends there, still has to be whole and authentic.
+            val cut = bytes.copyOf(bytes.size - 1)
+            val forged = bytes.copyOf().also { it[bytes.size - 36] = (it[bytes.size - 36] + 1).toByte() }
+            for (damaged in listOf(cut, forged + rest)) {
+                val error = assertThrows(file, KdbxException::class.java) { reader.open(damaged.inputStream(), password()).close() }
+                assertEquals(file, KdbxFailure.CORRUPT, error.failure)
+            }
+        }
+    }
+
+    @Test
     fun rejectsWrongCredentialsForBothFormats() {
         for (file in listOf("password.kdbx", "modern-argon2id.kdbx", "modern-twofish.kdbx")) {
             val error = assertThrows(KdbxException::class.java) {

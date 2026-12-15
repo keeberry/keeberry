@@ -1023,14 +1023,14 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     }
 
     /**
-     * Writes a new random key file to the empty document [uri] that the picker just created, for the
+     * Writes a new random key file to the document [uri] that the picker returned, for the
      * change-master-key form. [suggestedName] stands in if the provider can't say what it named it.
      */
     fun createKeyFile(uri: Uri, suggestedName: String) {
         val app = getApplication<Application>()
         val form = keyChange
         if (form == null || form.busy || form.savingKeyFile) {
-            viewModelScope.launch(Dispatchers.IO) { app.deleteDocument(uri) }
+            viewModelScope.launch(Dispatchers.IO) { app.discardPickedDocument(uri) }
             return
         }
         form.savingKeyFile = true

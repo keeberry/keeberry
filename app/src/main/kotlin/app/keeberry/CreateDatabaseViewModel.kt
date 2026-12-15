@@ -16,6 +16,7 @@ import app.keeberry.kdbx.KdbxException
 import app.keeberry.kdbx.KdbxFailure
 import app.keeberry.kdbx.KdbxStage
 import app.keeberry.kdbx.KdbxWriter
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import kotlinx.coroutines.CoroutineStart
@@ -57,12 +58,12 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
         get() = name.text.toString().trim().ifEmpty { getApplication<Application>().getString(R.string.create_database_default_name) }
 
     /**
-     * Writes a new random key to the empty document [uri] that the picker just created, then uses
-     * it as the key file. [suggestedName] stands in if the provider can't say what it named it.
+     * Writes a new random key to the document [uri] that the picker returned, then uses it as the
+     * key file. [suggestedName] stands in if the provider can't say what it named it.
      */
     fun createKeyFile(uri: Uri, suggestedName: String) {
         if (isBusy) {
-            viewModelScope.launch(Dispatchers.IO) { delete(uri) }
+            viewModelScope.launch(Dispatchers.IO) { getApplication<Application>().discardPickedDocument(uri) }
             return
         }
         val app = getApplication<Application>()
@@ -85,12 +86,12 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
         hardware?.attach(activity)
     }
 
-    /** Writes the database to the empty document [uri] that the picker just created. */
+    /** Writes the database to the document [uri] that the picker returned, new or chosen to be overwritten. */
     fun create(uri: Uri, pickFlags: Int, activity: ComponentActivity) {
         if (createJob != null) return
         // The form can be empty again if the process was restarted while the picker was open.
         if (keyFileJob != null || !validate()) {
-            viewModelScope.launch(Dispatchers.IO) { delete(uri) }
+            viewModelScope.launch(Dispatchers.IO) { getApplication<Application>().discardPickedDocument(uri) }
             return
         }
         val title = databaseName
@@ -136,11 +137,11 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
                 write(job, uri, title, pass, key, hardware)
                 Result.success(keep(uri, pickFlags, title, hardware?.used))
             } catch (error: Exception) {
-                // A half-written or empty file is no use to anyone, including after a cancel.
-                delete(uri)
+                // An empty file is no use to anyone, including after a cancel.
+                getApplication<Application>().discardPickedDocument(uri)
                 Result.failure(error)
             } catch (_: OutOfMemoryError) {
-                delete(uri)
+                getApplication<Application>().discardPickedDocument(uri)
                 Result.failure(KdbxException(KdbxFailure.MEMORY))
             } finally {
                 pass?.fill('\u0000')
@@ -160,10 +161,11 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
             }
         })
         val keyFile = key?.let { { openKeyFile(it) } }
-        // The document is new and empty, so plain "w" is enough, and providers that can't
-        // truncate accept it.
-        val output = app.contentResolver.openOutputStream(uri, "w") ?: throw IOException()
-        output.use { writer.create(it, title, pass, keyFile, hardware?.let { request -> request::respond }) }
+        // Built in full first, so a key file that's refused, a YubiKey that doesn't answer or a cancel
+        // leaves a file the user chose to overwrite as it was.
+        val database = ByteArrayOutputStream()
+        writer.create(database, title, pass, keyFile, hardware?.let { request -> request::respond })
+        app.writePickedDocument(uri, database.toByteArray())
     }
 
     private fun openKeyFile(uri: Uri): InputStream = try {
@@ -182,8 +184,6 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
         if (recents.keepAccess(uri, pickFlags)) recents.add(uri, name, yubiKey)
         return Created(uri, name)
     }
-
-    private fun delete(uri: Uri) = getApplication<Application>().deleteDocument(uri)
 
     private fun finish(job: Job, result: Result<Created>) {
         val current = createJob === job

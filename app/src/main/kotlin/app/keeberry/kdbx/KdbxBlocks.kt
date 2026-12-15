@@ -68,7 +68,9 @@ internal class KdbxBlocks(
         size = length
         offset = 0
         if (length == 0) {
-            checkKdbx(source.read() == -1)
+            // KDBX 4 authenticates this last block too, so what follows isn't part of the database, such as
+            // the rest of a longer file it was written over. KeePassXC and KeePassDX also ignore it.
+            checkKdbx(hmacKey != null || source.read() == -1)
             ended = true
         }
         return !ended

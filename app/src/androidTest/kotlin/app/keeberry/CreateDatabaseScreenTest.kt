@@ -3,6 +3,7 @@ package app.keeberry
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -19,9 +20,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.keeberry.kdbx.KdbxReader
 import app.keeberry.ui.TestTags
 import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -142,6 +147,61 @@ class CreateDatabaseScreenTest {
             compose.waitUntil(30_000) { compose.onAllNodes(hasText(empty)).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText("Device test").assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun aDatabaseWrittenOverALongerFileOpens() {
+        val (file, uri) = emptyDocument("overwritten.kdbx")
+        file.writeBytes(ByteArray(100_000) { 7 })
+        assertEquals("overwritten.kdbx", createWithPassword(uri).created?.name)
+        assertTrue(file.length() in 1..10_000)
+        KdbxReader(context.nativeArgon2()).open(file.inputStream(), "secret".toCharArray()).use { assertEquals(0, it.entries.size) }
+    }
+
+    @Test
+    fun aDatabaseThatIsntCreatedLeavesAFileChosenToBeOverwrittenAsItWas() {
+        val database = Fixtures.uri("password.kdbx")
+        val old = ByteArray(5_000) { (it * 3).toByte() }
+        for (overwritten in listOf(true, false)) {
+            val (file, uri) = emptyDocument("not-created.kdbx")
+            if (overwritten) file.writeBytes(old)
+            // A key file that's refused.
+            val refused = createWithPassword(uri) { credentials.setKeyFile(database, "password.kdbx") }
+            assertEquals(R.string.key_file_is_database_error, refused.error)
+            assertLeft(file, old.takeIf { overwritten })
+
+            if (!overwritten) file.writeBytes(ByteArray(0))
+            // A cancel while the key is being derived.
+            createWithPassword(uri, cancel = true)
+            assertLeft(file, old.takeIf { overwritten })
+        }
+    }
+
+    private fun assertLeft(file: File, content: ByteArray?) {
+        if (content == null) assertFalse(file.exists()) else assertArrayEquals(content, file.readBytes())
+    }
+
+    /** Creates a database at [uri] with the password "secret" and what [prepare] sets, and waits until that ends. */
+    private fun createWithPassword(
+        uri: Uri,
+        cancel: Boolean = false,
+        prepare: CreateDatabaseViewModel.() -> Unit = {},
+    ): CreateDatabaseViewModel {
+        lateinit var model: CreateDatabaseViewModel
+        ActivityScenario.launch(CreateDatabaseActivity::class.java).use { scenario ->
+            scenario.onActivity {
+                model = ViewModelProvider(it)[CreateDatabaseViewModel::class.java]
+                model.credentials.password.setTextAndPlaceCursorAtEnd("secret")
+                model.credentials.confirmation.setTextAndPlaceCursorAtEnd("secret")
+                model.prepare()
+                model.create(uri, pickFlags = 0, it)
+                if (cancel) model.cancel()
+            }
+            if (!cancel) compose.waitUntil(30_000) { model.created != null || model.error != null }
+            // Creating runs there one at a time, so by now its worker has cleaned up too.
+            runBlocking(kdfDispatcher) {}
+        }
+        return model
     }
 
     private data class Document(val file: File, val uri: Uri)

@@ -7,7 +7,7 @@
              can read them. Living in the app rather than the test APK, it runs in the app's own
              process. -->
         <provider
-            android:name="androidx.core.content.FileProvider"
+            android:name=".FixtureProvider"
             android:authorities="app.keeberry.fixtures"
             android:exported="false"
             android:grantUriPermissions="true">

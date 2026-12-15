@@ -2,7 +2,6 @@ package app.keeberry
 
 import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.runtime.Stable
@@ -10,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import app.keeberry.kdbx.writeKeyFile
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 
 /**
@@ -81,30 +81,26 @@ internal class NewCredentials(private val onChange: () -> Unit = {}) {
 }
 
 /**
- * Writes a new random key file to the empty document [uri] that the picker just created, and
- * returns its name, or [suggestedName] if the provider can't say. Returns null, with the document
- * deleted, if it can't be written. Blocks, so it runs on a worker.
+ * Writes a new random key file to the document [uri] that the picker returned for it, as
+ * [writePickedDocument] does, and returns its name, or [suggestedName] if the provider can't say.
+ * Returns null if it can't be written. Blocks, so it runs on a worker.
  */
-internal fun Context.writeNewKeyFile(uri: Uri, suggestedName: String): String? = try {
-    writeKeyFile(contentResolver.openOutputStream(uri, "w") ?: throw IOException())
-    documentName(uri) ?: suggestedName
-} catch (_: IOException) {
-    deleteDocument(uri)
-    null
-} catch (_: SecurityException) {
-    deleteDocument(uri)
-    null
-}
-
-/** Deletes [uri], if its provider lets it. Blocks, so it runs on a worker. */
-internal fun Context.deleteDocument(uri: Uri) {
-    // Each failure means the document is already gone or the provider can't delete it, and
-    // either way nothing more can be done.
-    try {
-        DocumentsContract.deleteDocument(contentResolver, uri)
+internal fun Context.writeNewKeyFile(uri: Uri, suggestedName: String): String? {
+    // With room for the whole file, the buffer never grows, which would leave a copy of the key behind.
+    val output = object : ByteArrayOutputStream(1024) {
+        fun wipe() = buf.fill(0)
+    }
+    writeKeyFile(output)
+    val bytes = output.toByteArray()
+    output.wipe()
+    return try {
+        writePickedDocument(uri, bytes)
+        documentName(uri) ?: suggestedName
     } catch (_: IOException) {
+        null
     } catch (_: SecurityException) {
-    } catch (_: IllegalArgumentException) {
-    } catch (_: UnsupportedOperationException) {
+        null
+    } finally {
+        bytes.fill(0)
     }
 }

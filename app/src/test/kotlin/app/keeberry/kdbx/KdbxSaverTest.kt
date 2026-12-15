@@ -724,6 +724,17 @@ class KdbxSaverTest {
     }
 
     @Test
+    fun aSaveLeavesOutWhatFollowedTheDatabaseInItsFile() {
+        val original = bytes("modern-argon2id.kdbx")
+        val followed = original + ByteArray(100_000) { (it * 7).toByte() }
+        reader.open(followed.inputStream(), password()).use { database ->
+            val saved = saver.save(followed, database.key!!, database.entries.first().uuid, fields("Edited", "user", "password"))
+            assertTrue(saved.bytes.size < 10_000)
+            reader.open(saved.bytes.inputStream(), password()).use { assertEquals("Edited", it.entries.first().title) }
+        }
+    }
+
+    @Test
     fun refusesADatabaseAsTheNewKeyFileBeforeDerivingTheKey() {
         // The database itself, which the save would change at once, as KDBX 4 and KDBX 3, and any other.
         val cases = listOf(

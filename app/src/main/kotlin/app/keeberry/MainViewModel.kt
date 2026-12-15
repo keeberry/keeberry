@@ -92,18 +92,11 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    /** Writes the backup to [target], a new document the user picked, and then deletes the backup. */
+    /** Writes the backup to [target], the document the picker returned for it, and then deletes the backup. */
     fun copyBackup(target: Uri) {
         val save = interrupted ?: return
         recover(save, R.string.backup_copy_error, R.string.backup_copied) { backups, bytes ->
-            val app = getApplication<Application>()
-            try {
-                app.writeDocumentChecked(target, bytes)
-            } catch (error: Exception) {
-                // The picker made the document, so a failed copy doesn't leave an empty file behind.
-                app.deleteDocument(target)
-                throw error
-            }
+            getApplication<Application>().writePickedDocument(target, bytes)
             backups.discard(save.backup)
         }
     }
