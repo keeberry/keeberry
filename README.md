@@ -147,6 +147,17 @@ connected device:
 ./gradlew connectedDebugAndroidTest
 ```
 
+Release builds are unsigned unless `~/.gradle/gradle.properties` names a key to sign them with. Keep
+the keystore and its password out of the repository:
+
+```properties
+keeberryStoreFile=/absolute/path/to/keeberry-release.jks
+keeberryKeyAlias=keeberry
+keeberryStorePassword=…
+```
+
+`./gradlew assembleRelease` then writes a signed APK to `app/build/outputs/apk/release/`.
+
 KeeBerry builds for 64-bit devices only (`arm64-v8a` and `x86_64`). Lint treats every warning as an
 error, so fix new warnings before opening a pull request.
 

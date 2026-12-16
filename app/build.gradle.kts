@@ -3,6 +3,10 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// The release key and its passwords stay out of this public repository: they're Gradle properties in
+// ~/.gradle/gradle.properties, as the README describes. Without them, release builds are unsigned.
+val releaseStore = providers.gradleProperty("keeberryStoreFile").orNull
+
 android {
     namespace = "app.keeberry"
     compileSdk = 37
@@ -31,8 +35,21 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    signingConfigs {
+        if (releaseStore != null) {
+            create("release") {
+                storeFile = file(releaseStore)
+                storePassword = providers.gradleProperty("keeberryStorePassword").get()
+                keyAlias = providers.gradleProperty("keeberryKeyAlias").get()
+                // A PKCS12 keystore, which keytool makes, has one password for itself and its keys.
+                keyPassword = storePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
