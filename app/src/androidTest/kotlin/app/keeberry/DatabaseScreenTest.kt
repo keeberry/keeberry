@@ -474,9 +474,11 @@ class DatabaseScreenTest {
         compose.onNodeWithTag(TestTags.pastVersion(0)).performScrollTo().performClick()
         compose.onNodeWithTag(TestTags.DELETE_ENTRY).performClick()
         compose.onNodeWithTag(TestTags.CONFIRM_DELETE_VERSION).performClick()
-        // Back at the list, which has one version fewer.
-        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.pastVersion(3))).fetchSemanticsNodes().isEmpty() }
+        // Back at the list, which has one version fewer. It isn't there at all while a version is shown, so
+        // only its return tells that the version is deleted.
+        compose.waitUntil(15_000) { compose.onAllNodes(hasTestTag(TestTags.pastVersion(0))).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag(TestTags.pastVersion(2)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag(TestTags.pastVersion(3)).assertDoesNotExist()
         savedFile().use { database -> assertEquals(3, database.entries.single { it.title == "Renamed entry" }.history) }
         compose.onNodeWithTag(TestTags.DELETE_HISTORY).performClick()
         compose.onNodeWithText(context.resources.getQuantityString(R.plurals.history_delete_all_message, 3, 3, "Renamed entry"))
