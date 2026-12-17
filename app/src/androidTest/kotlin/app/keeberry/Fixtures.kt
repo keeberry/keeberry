@@ -14,12 +14,14 @@ import java.io.FileNotFoundException
 object Fixtures {
     private const val AUTHORITY = "app.keeberry.fixtures"
 
+    fun bytes(name: String): ByteArray =
+        (javaClass.getResourceAsStream("/kdbx/$name") ?: throw FileNotFoundException(name)).use { it.readBytes() }
+
     fun uri(name: String): Uri {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val file = File(context.cacheDir, "fixtures/$name")
         file.parentFile?.mkdirs()
-        val source = javaClass.getResourceAsStream("/kdbx/$name") ?: throw FileNotFoundException(name)
-        source.use { input -> file.outputStream().use(input::copyTo) }
+        file.writeBytes(bytes(name))
         return FileProvider.getUriForFile(context, AUTHORITY, file)
     }
 }

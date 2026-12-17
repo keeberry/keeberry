@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.net.Uri
 import android.text.format.Formatter
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
@@ -45,6 +47,7 @@ import app.keeberry.kdbx.NativeArgon2
 import app.keeberry.ui.TestTags
 import java.io.File
 import java.time.Instant
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -866,6 +869,74 @@ class DatabaseScreenTest {
         compose.onNodeWithTag(TestTags.CONFIRM_DELETE).performClick()
         compose.waitUntil(15_000) { compose.onAllNodes(hasText("Sample entry")).fetchSemanticsNodes().isEmpty() }
         savedFile("changed").use { assertEquals(listOf("Second entry"), it.entries.map { entry -> entry.title }) }
+    }
+
+    @Test
+    fun neverWritesOverTheOpenDatabaseOrItsKeyFile() = withDatabase("attachments-modern.kdbx") { scenario ->
+        fun document(name: String, content: ByteArray): Pair<File, Uri> {
+            val file = File(context.cacheDir, "fixtures/$name").apply { writeBytes(content) }
+            return file to FileProvider.getUriForFile(context, "app.keeberry.fixtures", file)
+        }
+        // Any file can be a key file, and these don't look like one.
+        val first = document("first.jpg", ByteArray(20_000) { (it * 3).toByte() })
+        val second = document("second.jpg", ByteArray(20_000) { (it * 5).toByte() })
+        val original = File(context.cacheDir, "fixtures/$fixture").readBytes()
+        val rekeyed = savedFile().use { KdbxSaver(argon2 = context.nativeArgon2()).changeKey(original, it.key!!, null, first.first::inputStream) }
+        rekeyed.key.close()
+        val database = document(fixture, rekeyed.bytes)
+
+        lateinit var model: DatabaseViewModel
+        scenario.onActivity {
+            model = ViewModelProvider(it)[DatabaseViewModel::class.java]
+            model.setKeyFile(first.second, "first.jpg")
+            model.unlock(database.second, it)
+        }
+        compose.waitUntil(30_000) { model.database != null || model.error != null }
+        fun onMain(block: () -> Unit) = scenario.onActivity { block() }
+        fun saveNote(target: Uri) = onMain {
+            val entry = model.database!!.entries.single { it.title == "Sample entry" }
+            model.savingAttachment = DatabaseViewModel.AttachmentRef(entry.key!!, "note.txt", null)
+            model.saveAttachment(target)
+        }
+        fun assertRefused(document: Pair<File, Uri>, message: Int) {
+            val (file, uri) = document
+            val content = file.readBytes()
+            // The second is how another provider would list the same file.
+            for (target in listOf(uri, uri.buildUpon().appendQueryParameter("link", "2").build())) {
+                onMain {
+                    model.startKeyChange()
+                    model.createKeyFile(target, "new.keyx")
+                }
+                compose.waitUntil(15_000) { model.keyChange!!.let { it.error != null || it.credentials.keyUri != null } }
+                assertEquals(message, model.keyChange!!.error)
+                onMain { model.discardKeyChange() }
+                assertArrayEquals(content, file.readBytes())
+                saveNote(target)
+                compose.waitUntil(15_000) { !model.loadingAttachment }
+                assertEquals(message, model.attachmentMessage)
+                onMain { model.attachmentMessage = null }
+                assertArrayEquals(content, file.readBytes())
+            }
+        }
+        assertRefused(first, R.string.overwrite_key_file_error)
+        assertRefused(database, R.string.overwrite_database_error)
+
+        // With a new master key, it's the new key file that matters.
+        scenario.onActivity {
+            model.startKeyChange()
+            model.keyChange!!.credentials.setKeyFile(second.second, "second.jpg")
+            model.keyChange!!.credentials.onUsePasswordChanged(false)
+            model.changeMasterKey(it)
+        }
+        compose.waitUntil(30_000) { model.keyChanged || model.keyChange?.error != null }
+        onMain { model.keyChanged = false }
+        assertRefused(second, R.string.overwrite_key_file_error)
+
+        // Any other file is fine.
+        saveNote(document("note.txt", ByteArray(0)).second)
+        compose.waitUntil(15_000) { !model.loadingAttachment }
+        assertNull(model.attachmentMessage)
+        assertTrue(File(context.cacheDir, "fixtures/note.txt").length() > 0)
     }
 
     @Test

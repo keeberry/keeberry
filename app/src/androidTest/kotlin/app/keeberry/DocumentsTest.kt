@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.keeberry.kdbx.KeePassFile
 import app.keeberry.kdbx.readKeyFile
 import java.io.File
 import java.io.IOException
@@ -86,13 +87,58 @@ class DocumentsTest {
     @Test
     fun aNewKeyFileReplacesTheWholeOfALongerFile() {
         file.writeBytes(old)
-        assertEquals("picked.bin", context.writeNewKeyFile(uri, "fallback.keyx"))
+        assertEquals("picked.bin", context.writeNewKeyFile(uri, "fallback.keyx").name)
         assertTrue(file.readText().endsWith("</KeyFile>\n"))
         assertEquals(32, readKeyFile(file.inputStream()).size)
 
         file.writeBytes(old)
         FixtureProvider.failingWrites = 1
-        assertNull(context.writeNewKeyFile(uri, "fallback.keyx"))
+        val failed = context.writeNewKeyFile(uri, "fallback.keyx")
+        assertNull(failed.name)
+        assertEquals(R.string.create_database_key_file_save_error, failed.error)
         assertArrayEquals(old, file.readBytes())
+    }
+
+    @Test
+    fun aNewKeyFileNeverReplacesAKeePassFile() {
+        val key = Fixtures.bytes("fixture.keyx")
+        val database = Fixtures.bytes("password.kdbx")
+        for ((content, message) in listOf(key to R.string.overwrite_key_file_error, database to R.string.overwrite_database_error)) {
+            file.writeBytes(content)
+            val refused = context.writeNewKeyFile(uri, "fallback.keyx")
+            assertNull(refused.name)
+            assertEquals(message, refused.error)
+            assertArrayEquals(content, file.readBytes())
+        }
+    }
+
+    @Test
+    fun refusesToOverwriteTheFilesADatabaseNeeds() {
+        fun refusal(keyFile: Uri? = null, database: Uri? = null): Int? = try {
+            context.checkOverwrite(uri, setOf(KeePassFile.KEY_FILE), keyFile, database)
+            null
+        } catch (error: OverwriteException) {
+            error.messageId
+        }
+        val other = Fixtures.uri("password.kdbx")
+        // Any file can be a key file, and one file can be listed under two links.
+        file.writeBytes(old)
+        val link = uri.buildUpon().appendQueryParameter("link", "2").build()
+        for (same in listOf(uri, link)) {
+            assertEquals(R.string.overwrite_key_file_error, refusal(keyFile = same))
+            assertEquals(R.string.overwrite_database_error, refusal(database = same))
+        }
+        assertNull(refusal())
+        assertNull(refusal(keyFile = other, database = other))
+        // A database can be written over another one, which the picker asked about.
+        file.writeBytes(Fixtures.bytes("modern-argon2d-chacha.kdbx"))
+        assertNull(refusal(keyFile = other))
+        // A new document.
+        file.writeBytes(ByteArray(0))
+        assertNull(refusal(keyFile = other, database = other))
+        // One that can't be read is still known by its link.
+        file.delete()
+        assertNull(refusal(keyFile = other))
+        assertEquals(R.string.overwrite_key_file_error, refusal(keyFile = uri))
     }
 }

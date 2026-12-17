@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.core.net.toUri
 import app.keeberry.kdbx.KdbxHeader
+import app.keeberry.kdbx.KeePassFile
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -96,7 +97,9 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     fun copyBackup(target: Uri) {
         val save = interrupted ?: return
         recover(save, R.string.backup_copy_error, R.string.backup_copied) { backups, bytes ->
-            getApplication<Application>().writePickedDocument(target, bytes)
+            val app = getApplication<Application>()
+            app.checkOverwrite(target, setOf(KeePassFile.KEY_FILE))
+            app.writePickedDocument(target, bytes)
             backups.discard(save.backup)
         }
     }
@@ -107,20 +110,22 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         save.error = null
         viewModelScope.launch {
             // Runs to the end, so leaving the screen can't leave a file half written.
-            val succeeded = withContext(NonCancellable + Dispatchers.IO) {
+            val error = withContext(NonCancellable + Dispatchers.IO) {
                 val backups = getApplication<Application>().saveBackups()
                 try {
                     write(backups, backups.bytes(save.backup))
-                    true
+                    null
+                } catch (error: OverwriteException) {
+                    error.messageId
                 } catch (_: Exception) {
-                    false
+                    failed
                 } catch (_: OutOfMemoryError) {
-                    false
+                    failed
                 }
             }
             save.busy = false
-            if (!succeeded) {
-                save.error = failed
+            if (error != null) {
+                save.error = error
                 return@launch
             }
             recovered = getApplication<Application>().getString(done, save.backup.name)

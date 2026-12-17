@@ -223,6 +223,8 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
     private var signal: CancellationSignal? = null
     private var hardware: YubiKeyChallenge? = null
     private var databaseUri: Uri? = null
+    /** The key file that is part of the open database's master key, which is never written over. */
+    private var databaseKeyFile: Uri? = null
     private var saveJob: Job? = null
     private var attempt: Attempt? = null
     private var enrollment by mutableStateOf<Enrollment?>(null)
@@ -436,6 +438,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         unlockJob = job
         this.attempt = attempt
         this.databaseUri = databaseUri
+        databaseKeyFile = key
         this.signal = signal
         this.hardware = hardware
         error = null
@@ -620,8 +623,11 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         val attachment = savingAttachment ?: return
         savingAttachment = null
         val app = getApplication<Application>()
+        val uri = databaseUri
+        val keyFile = databaseKeyFile
         withAttachment(attachment, { content ->
             try {
+                app.checkOverwrite(target, keyFile = keyFile, database = uri)
                 app.writeDocument(target, content)
             } catch (_: IOException) {
                 throw TargetException()
@@ -671,6 +677,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
             attachmentMessage = when (error) {
                 is AttachmentMissingException, is EntryMissingException, is HistoryChangedException -> R.string.attachment_missing_error
                 is TargetException -> R.string.attachment_save_error
+                is OverwriteException -> error.messageId
                 else -> R.string.attachment_open_error
             }
         }
@@ -1035,10 +1042,12 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         }
         form.savingKeyFile = true
         form.error = null
+        val keyFile = databaseKeyFile
+        val database = databaseUri
         viewModelScope.launch {
-            val name = withContext(NonCancellable + Dispatchers.IO) { app.writeNewKeyFile(uri, suggestedName) }
+            val created = withContext(NonCancellable + Dispatchers.IO) { app.writeNewKeyFile(uri, suggestedName, keyFile, database) }
             form.savingKeyFile = false
-            if (name != null) form.credentials.setKeyFile(uri, name) else form.error = R.string.create_database_key_file_save_error
+            if (created.name != null) form.credentials.setKeyFile(uri, created.name) else form.error = created.error
         }
     }
 
@@ -1085,7 +1094,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
                         hardware?.close()
                     }
                 }
-                finishKeyChange(database, form, job, result, uri, hardware?.used)
+                finishKeyChange(database, form, job, result, uri, keyFile, hardware?.used)
             }
         }
         form.job = job
@@ -1148,6 +1157,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         job: Job,
         result: Result<Database>,
         uri: Uri,
+        keyFile: Uri?,
         yubiKey: YubiKeyChoice?,
     ) {
         if (saveJob === job) saveJob = null
@@ -1174,6 +1184,7 @@ internal class DatabaseViewModel(application: Application) : AndroidViewModel(ap
         }
         previous.close()
         database = changed
+        databaseKeyFile = keyFile
         if (keyChange === form) keyChange = null
         keyChanged = true
         keyChangeEndedDeviceUnlock = endedDeviceUnlock

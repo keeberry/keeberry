@@ -55,8 +55,46 @@ internal fun openNewKeyFile(keyFile: () -> InputStream): InputStream {
     }
 }
 
+/** What KeePass uses a file for, as far as its content tells. */
+internal enum class KeePassFile { DATABASE, KEY_FILE }
+
+/** The size from which a file's content is only ever hashed for its key, whatever its format. */
+internal const val MAX_KEY_FILE_FORMAT_BYTES = 8192
+
+/**
+ * What the file starting with [head] is to KeePass, where [head] is the whole file if it's shorter than
+ * [MAX_KEY_FILE_FORMAT_BYTES]. Null for any other file, which can still be some database's key file:
+ * KeePass takes any file as one.
+ */
+internal fun keePassFile(head: ByteArray): KeePassFile? {
+    if (KdbxHeader.isRecognized(ByteArrayInputStream(head))) return KeePassFile.DATABASE
+    if (head.size >= MAX_KEY_FILE_FORMAT_BYTES) return null
+    val key = try {
+        formattedKey(head, head.size)
+    } catch (_: KdbxException) {
+        // Says it's a key file, though it's damaged or of a version KeeBerry can't read.
+        return KeePassFile.KEY_FILE
+    }
+    key?.fill(0)
+    return if (key == null) null else KeePassFile.KEY_FILE
+}
+
+/**
+ * The key in a file of one of the key file formats, the first [size] bytes of [buffer]: XML, 32 bytes or
+ * 64 hex digits. Null for any other file, whose hash is its key.
+ */
+private fun formattedKey(buffer: ByteArray, size: Int): ByteArray? {
+    xmlKey(ByteArrayInputStream(buffer, 0, size))?.let { return it }
+    if (size == 32) return buffer.copyOf(size)
+    if (size == 64) {
+        val hex = buffer.decodeToString(0, size)
+        if (hex.length == 64 && hex.all { it.digitToIntOrNull(16) != null }) return hex.decodeHex()
+    }
+    return null
+}
+
 internal fun readKeyFile(source: InputStream): ByteArray {
-    val buffer = ByteArray(8192)
+    val buffer = ByteArray(MAX_KEY_FILE_FORMAT_BYTES)
     try {
         var size = 0
         while (size < buffer.size) {
@@ -65,16 +103,7 @@ internal fun readKeyFile(source: InputStream): ByteArray {
             size += count
         }
         checkKdbx(size > 0, KdbxFailure.KEY_FILE)
-        if (size < buffer.size) {
-            xmlKey(ByteArrayInputStream(buffer, 0, size))?.let { return it }
-            if (size == 32) return buffer.copyOf(size)
-            if (size == 64) {
-                val hex = buffer.decodeToString(0, size)
-                if (hex.length == 64 && hex.all { it.digitToIntOrNull(16) != null }) {
-                    return hex.decodeHex()
-                }
-            }
-        }
+        if (size < buffer.size) formattedKey(buffer, size)?.let { return it }
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(buffer, 0, size)
         while (true) {

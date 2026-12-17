@@ -9,6 +9,7 @@ import javax.crypto.spec.SecretKeySpec
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -121,6 +122,23 @@ class KdbxWriterTest {
             override fun close() = throw java.io.IOException("close failed")
         }
         assertThrows(DatabaseAsKeyFileException::class.java) { openNewKeyFile { failing } }
+    }
+
+    @Test
+    fun tellsKeePassFilesFromTheirContent() {
+        assertEquals(KeePassFile.DATABASE, keePassFile(create("Other")))
+        val xml = newKeyFile().decodeToString()
+        val keyFiles = listOf(
+            xml,
+            // Damaged, or of a version that can't be read here: still somebody's key file.
+            xml.replace("Hash=\"", "Hash=\"0"),
+            xml.replace("2.0", "3.0"),
+            "0123456789abcdef".repeat(4),
+            "k".repeat(32),
+        )
+        for (content in keyFiles) assertEquals(content, KeePassFile.KEY_FILE, keePassFile(content.toByteArray()))
+        val others = listOf("", "k", "k".repeat(31), "k".repeat(64), "<?xml version=\"1.0\"?><note/>", "<KeyFile", "k".repeat(8192))
+        for (content in others) assertNull(content.take(40), keePassFile(content.toByteArray()))
     }
 
     @Test

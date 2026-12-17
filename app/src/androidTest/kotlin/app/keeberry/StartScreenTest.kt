@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso
@@ -299,6 +300,22 @@ class StartScreenTest {
             compose.waitUntil(10_000) { backupFiles().isEmpty() }
         }
         assertArrayEquals(damaged, file.readBytes())
+    }
+
+    @Test
+    fun aCopyOfTheBackupIsNeverWrittenOverAKeyFile() {
+        val (file, original) = interruptedSave("password.kdbx")
+        file.writeBytes(original.copyOf(10))
+        val key = Fixtures.uri("fixture.keyx")
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            waitForInterruptedSave("Personal.kdbx")
+            scenario.onActivity { ViewModelProvider(it)[MainViewModel::class.java].copyBackup(key) }
+            val refused = context.getString(R.string.overwrite_key_file_error)
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText(refused)).fetchSemanticsNodes().isNotEmpty() }
+        }
+        assertArrayEquals(Fixtures.bytes("fixture.keyx"), File(context.cacheDir, "fixtures/fixture.keyx").readBytes())
+        // The copy is still there to save elsewhere.
+        assertEquals(1, context.saveBackups().pending().size)
     }
 
     @Test

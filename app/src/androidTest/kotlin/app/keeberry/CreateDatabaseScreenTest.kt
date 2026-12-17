@@ -27,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -175,6 +176,27 @@ class CreateDatabaseScreenTest {
             createWithPassword(uri, cancel = true)
             assertLeft(file, old.takeIf { overwritten })
         }
+    }
+
+    @Test
+    fun aDatabaseIsNeverWrittenOverAKeyFile() {
+        val photo = ByteArray(20_000) { (it * 3).toByte() }
+        for (content in listOf(Fixtures.bytes("fixture.keyx"), photo)) {
+            val (file, uri) = emptyDocument("my.keyx")
+            file.writeBytes(content)
+            // The database's own key file, also where another provider lists it under a link of its own.
+            for (target in listOf(uri, uri.buildUpon().appendQueryParameter("link", "2").build())) {
+                val refused = createWithPassword(target) { credentials.setKeyFile(uri, "my.keyx") }
+                assertNull(refused.created)
+                assertEquals(R.string.overwrite_key_file_error, refused.error)
+                assertArrayEquals(content, file.readBytes())
+            }
+        }
+        // The key file of some other database.
+        val (file, uri) = emptyDocument("other.keyx")
+        file.writeBytes(Fixtures.bytes("fixture.keyx"))
+        assertEquals(R.string.overwrite_key_file_error, createWithPassword(uri).error)
+        assertArrayEquals(Fixtures.bytes("fixture.keyx"), file.readBytes())
     }
 
     private fun assertLeft(file: File, content: ByteArray?) {

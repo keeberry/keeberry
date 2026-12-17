@@ -8,6 +8,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import app.keeberry.kdbx.KeePassFile
 import app.keeberry.kdbx.writeKeyFile
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -80,12 +81,22 @@ internal class NewCredentials(private val onChange: () -> Unit = {}) {
     }
 }
 
+/** What came of writing a new key file: its [name], or the message [error] that says why there's none. */
+internal class NewKeyFile(val name: String?, val error: Int?)
+
 /**
  * Writes a new random key file to the document [uri] that the picker returned for it, as
- * [writePickedDocument] does, and returns its name, or [suggestedName] if the provider can't say.
- * Returns null if it can't be written. Blocks, so it runs on a worker.
+ * [writePickedDocument] does, and returns its name, or [suggestedName] if the provider can't say. It
+ * never replaces a KeePass database or key file, [database] and its [keyFile] above all: the open
+ * database needs both until its master key has changed, which it may never do. Blocks, so it runs on a
+ * worker.
  */
-internal fun Context.writeNewKeyFile(uri: Uri, suggestedName: String): String? {
+internal fun Context.writeNewKeyFile(uri: Uri, suggestedName: String, keyFile: Uri? = null, database: Uri? = null): NewKeyFile {
+    try {
+        checkOverwrite(uri, KeePassFile.entries.toSet(), keyFile, database)
+    } catch (error: OverwriteException) {
+        return NewKeyFile(null, error.messageId)
+    }
     // With room for the whole file, the buffer never grows, which would leave a copy of the key behind.
     val output = object : ByteArrayOutputStream(1024) {
         fun wipe() = buf.fill(0)
@@ -95,11 +106,11 @@ internal fun Context.writeNewKeyFile(uri: Uri, suggestedName: String): String? {
     output.wipe()
     return try {
         writePickedDocument(uri, bytes)
-        documentName(uri) ?: suggestedName
+        NewKeyFile(documentName(uri) ?: suggestedName, null)
     } catch (_: IOException) {
-        null
+        NewKeyFile(null, R.string.create_database_key_file_save_error)
     } catch (_: SecurityException) {
-        null
+        NewKeyFile(null, R.string.create_database_key_file_save_error)
     } finally {
         bytes.fill(0)
     }

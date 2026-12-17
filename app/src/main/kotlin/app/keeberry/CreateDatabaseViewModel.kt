@@ -16,6 +16,7 @@ import app.keeberry.kdbx.KdbxException
 import app.keeberry.kdbx.KdbxFailure
 import app.keeberry.kdbx.KdbxStage
 import app.keeberry.kdbx.KdbxWriter
+import app.keeberry.kdbx.KeePassFile
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -69,9 +70,9 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
         val app = getApplication<Application>()
         error = null
         keyFileJob = viewModelScope.launch {
-            val name = withContext(NonCancellable + Dispatchers.IO) { app.writeNewKeyFile(uri, suggestedName) }
+            val created = withContext(NonCancellable + Dispatchers.IO) { app.writeNewKeyFile(uri, suggestedName) }
             keyFileJob = null
-            if (name != null) credentials.setKeyFile(uri, name) else error = R.string.create_database_key_file_save_error
+            if (created.name != null) credentials.setKeyFile(uri, created.name) else error = created.error
         }
     }
 
@@ -154,6 +155,8 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
     private fun write(job: Job, uri: Uri, title: String, pass: CharArray?, key: Uri?, hardware: YubiKeyChallenge?) {
         job.ensureActive()
         val app = getApplication<Application>()
+        // Written over its own key file, the database could never be opened.
+        app.checkOverwrite(uri, setOf(KeePassFile.KEY_FILE), keyFile = key)
         val writer = KdbxWriter(app.nativeArgon2(), { job.ensureActive() }, onStage = { stage ->
             if (stage is KdbxStage.DerivingKey) {
                 val update = DatabaseViewModel.Progress(R.string.database_unlock_deriving, stage.percent)
@@ -204,6 +207,7 @@ internal class CreateDatabaseViewModel(application: Application) : AndroidViewMo
 
     private fun errorMessage(error: Throwable): Int {
         if (error is YubiKeyException) return error.messageId
+        if (error is OverwriteException) return error.messageId
         if (error is DatabaseAsKeyFileException) return R.string.key_file_is_database_error
         return when ((error as? KdbxException)?.failure) {
             KdbxFailure.MEMORY -> R.string.create_database_memory_error

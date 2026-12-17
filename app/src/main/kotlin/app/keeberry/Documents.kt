@@ -5,6 +5,9 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import app.keeberry.kdbx.KdbxException
 import app.keeberry.kdbx.KdbxFailure
+import app.keeberry.kdbx.KeePassFile
+import app.keeberry.kdbx.MAX_KEY_FILE_FORMAT_BYTES
+import app.keeberry.kdbx.keePassFile
 import java.io.ByteArrayOutputStream
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -90,6 +93,58 @@ private fun Context.documentHolds(uri: Uri, bytes: ByteArray): Boolean {
             }
             same && size == bytes.size
         }
+    } finally {
+        buffer.fill(0)
+    }
+}
+
+/** Thrown instead of writing over a file that a database can't be opened without. [messageId] says what it is. */
+internal class OverwriteException(val messageId: Int) : Exception()
+
+/**
+ * Throws [OverwriteException] if the document at [uri] that the picker returned for a new file is one
+ * the user chose to overwrite, and losing it would lose a database: a file whose content shows it to be
+ * one of [kinds], or the one at [keyFile] or [database], whatever link it was chosen by. Call it before
+ * writing, which the picker's own question about overwriting isn't enough of a warning for. Blocks, so
+ * it runs on a worker.
+ */
+internal fun Context.checkOverwrite(
+    uri: Uri,
+    kinds: Set<KeePassFile> = emptySet(),
+    keyFile: Uri? = null,
+    database: Uri? = null,
+) {
+    val head = documentHead(uri)
+    // A new document, which is what the picker usually returns.
+    if (head != null && head.isEmpty()) return
+    val kind = head?.let(::keePassFile)?.takeIf { it in kinds }
+    head?.fill(0)
+    val hash by lazy { documentHash(uri) }
+    // Two providers can list one file, each under a link of its own, so the content is compared too.
+    fun isSame(other: Uri?) = other != null && (other == uri || hash?.let { it.contentEquals(documentHash(other)) } == true)
+    if (kind == KeePassFile.KEY_FILE || isSame(keyFile)) throw OverwriteException(R.string.overwrite_key_file_error)
+    if (kind == KeePassFile.DATABASE || isSame(database)) throw OverwriteException(R.string.overwrite_database_error)
+}
+
+/** The first [MAX_KEY_FILE_FORMAT_BYTES] of the document at [uri], or all of a shorter one, or null if it can't be read now. */
+private fun Context.documentHead(uri: Uri): ByteArray? {
+    val buffer = ByteArray(MAX_KEY_FILE_FORMAT_BYTES)
+    return try {
+        (contentResolver.openInputStream(uri) ?: throw FileNotFoundException()).use { source ->
+            var size = 0
+            while (size < buffer.size) {
+                val count = source.read(buffer, size, buffer.size - size)
+                if (count < 0) break
+                size += count
+            }
+            buffer.copyOf(size)
+        }
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
     } finally {
         buffer.fill(0)
     }
